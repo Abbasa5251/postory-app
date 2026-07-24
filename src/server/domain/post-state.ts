@@ -14,13 +14,13 @@ export { TransitionError };
  * header): POST_STATUSES here MUST stay in lockstep with the posts_status_check
  * CHECK constraint in src/db/schemas/posts.ts.
  *
- * Scope boundaries (E1):
- *   - SCHEDULED/PUBLISHING/PUBLISHED/FAILED are reachable statuses but no
- *     ACTION here produces them — Epic F (schedule) + the Zernio webhook
- *     processor own those edges (§5: PUBLISHING/PUBLISHED/FAILED are set only
- *     by the webhook processor + reconciliation sweep).
- *   - `client_approve`/`client_request_changes` are defined + tested now but are
- *     driven by the client portal (E4); E1 only enters CLIENT_REVIEW.
+ * Scope boundaries:
+ *   - `schedule`/`unschedule` (F1) produce/undo SCHEDULED (APPROVED ⇄ SCHEDULED).
+ *   - PUBLISHING/PUBLISHED/FAILED are still reachable statuses that no ACTION
+ *     here produces — the Zernio webhook processor + reconciliation sweep own
+ *     those edges (§5: set only by the webhook processor + reconciliation sweep).
+ *   - `client_approve`/`client_request_changes` are driven by the client portal
+ *     (E4); E1 only enters CLIENT_REVIEW.
  */
 
 export const POST_STATUSES = [
@@ -42,7 +42,8 @@ export type PostStatus = (typeof POST_STATUSES)[number];
  * The lifecycle actions this machine governs. `submit`/`approve`/
  * `request_changes`/`edit`/`archive` are the E1 internal-stage actions;
  * `client_approve`/`client_request_changes` are the E4 client-stage actions.
- * Scheduling/publishing are NOT actions here (Epic F / the webhook processor).
+ * `schedule`/`unschedule` (F1) drive the APPROVED ⇄ SCHEDULED edges; the rest of
+ * the publish lifecycle (PUBLISHING/PUBLISHED/FAILED) stays webhook-owned.
  */
 export type PostAction =
   | "submit"
@@ -50,6 +51,8 @@ export type PostAction =
   | "request_changes"
   | "edit"
   | "archive"
+  | "schedule"
+  | "unschedule"
   | "client_approve"
   | "client_request_changes";
 
@@ -75,9 +78,11 @@ const TABLE: Partial<
     client_request_changes: "CHANGES_REQUESTED",
     edit: "DRAFT",
   },
-  APPROVED: { edit: "DRAFT" },
-  // SCHEDULED/PUBLISHING/PUBLISHED/FAILED: no content-edit or review edge
-  // here — Epic F unschedules/retries; only `archive` applies (below).
+  // F1: an approved post can be scheduled; a scheduled one unscheduled.
+  APPROVED: { schedule: "SCHEDULED", edit: "DRAFT" },
+  SCHEDULED: { unschedule: "APPROVED" },
+  // PUBLISHING/PUBLISHED/FAILED: no content-edit or review edge here — the
+  // webhook processor + reconciliation sweep own those; only `archive` applies.
 };
 
 /** Resolve the next status, or null if the edge is illegal. Pure. */

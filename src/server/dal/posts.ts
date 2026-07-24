@@ -2,12 +2,16 @@ import "server-only";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db/db";
 import { member, user } from "@/db/schemas/auth";
-import { brands } from "@/db/schemas/brands";
-import { postVersions, posts } from "@/db/schemas/posts";
+import { brands, socialAccounts } from "@/db/schemas/brands";
+import { postPlatforms, postVersions, posts } from "@/db/schemas/posts";
 import type { Platform } from "@/lib/platforms/config";
 import type { PostContent } from "@/lib/validation/posts";
 import { parsePostContent } from "@/lib/validation/posts";
-import { ForbiddenError, NotFoundError } from "@/server/domain/errors";
+import {
+  ForbiddenError,
+  NotFoundError,
+  TransitionError,
+} from "@/server/domain/errors";
 import {
   assertCanApprove,
   type PostStatus,
@@ -418,6 +422,191 @@ export async function requestChanges(
 }
 
 /**
+ * Schedule an APPROVED post (F1): APPROVED → SCHEDULED. Materializes one
+ * `post_platforms` row per target account (the "accounts array"), snapshots the
+ * UTC `scheduled_for` + the brand IANA `scheduled_tz`, and audits — all atomic
+ * (dal/audit.ts Case A). The Zernio post is NOT created here; the schedule
+ * action enqueues an Inngest job that creates it and calls `persistZernioPostId`
+ * (ADR-003). The state machine blocks a double-schedule (SCHEDULED can't be
+ * scheduled again); the composite `post_platforms` FKs prove every account
+ * belongs to this post's brand+org, so a foreign account id fails the batch.
+ *
+ * §13 hotspot: post state-machine transition + a scoping-sensitive write.
+ */
+export async function schedulePost(
+  ctx: AuthCtx,
+  input: {
+    postId: string;
+    scheduledForUtc: Date;
+    tz: string;
+    socialAccountIds: string[];
+  },
+): Promise<{ id: string; status: PostStatus }> {
+  const post = await getPostForTransition(ctx, input.postId);
+  const next = transition(post.status, "schedule");
+  if (input.socialAccountIds.length === 0) {
+    // The action resolves + validates targets; an empty set is a caller bug.
+    throw new NotFoundError("social_account", input.postId);
+  }
+  const platformRows = input.socialAccountIds.map((socialAccountId) => ({
+    // id defaults to uuidv7() (DB-side); not referenced back, so Case A applies.
+    orgId: ctx.orgId,
+    brandId: post.brandId,
+    postId: input.postId,
+    socialAccountId,
+    publishStatus: "pending" as const,
+  }));
+  const [updated] = await db.batch([
+    db
+      .update(posts)
+      .set({
+        status: next,
+        scheduledFor: input.scheduledForUtc,
+        scheduledTz: input.tz,
+      })
+      // Compare-and-swap on the READ status (APPROVED): if a concurrent edit
+      // reverted the post to DRAFT (a new, unapproved current version) between
+      // the scoped read and this commit, the update matches 0 rows — so we can
+      // never stamp SCHEDULED onto (and then publish) content that lost its
+      // approval (§8 "no post published without required approvals").
+      .where(
+        and(
+          orgScope(ctx, posts),
+          eq(posts.id, input.postId),
+          eq(posts.status, post.status),
+        ),
+      )
+      .returning({ id: posts.id }),
+    // onConflictDoNothing on post_platforms_post_account_uidx: if the CAS above
+    // matches 0 rows (rare TOCTOU) the batch still commits these inserts; the
+    // guard keeps a later legitimate re-schedule of the same accounts from
+    // hitting a unique violation on stale rows.
+    db.insert(postPlatforms).values(platformRows).onConflictDoNothing(),
+    buildAuditInsert(ctx, {
+      action: "post.schedule",
+      entityType: "post",
+      entityId: input.postId,
+      metadata: {
+        from: post.status,
+        to: next,
+        scheduledFor: input.scheduledForUtc.toISOString(),
+        tz: input.tz,
+        accounts: input.socialAccountIds.length,
+      },
+    }),
+  ]);
+  // 0 rows → the post left APPROVED under us (raced edit/unschedule) — reject as
+  // a transition failure rather than a not-found (the post exists).
+  if (updated.length === 0) {
+    throw new TransitionError(
+      "This post changed before it could be scheduled. Refresh and try again.",
+    );
+  }
+  return { id: input.postId, status: next };
+}
+
+/**
+ * Persist the Zernio post id after the create-post job succeeds (F1). CAS on
+ * `status='SCHEDULED'`: if the post was concurrently unscheduled/edited the
+ * update matches 0 rows and we DON'T throw (that would spuriously trip the
+ * job's onFailure-revert on an already-reverted post) — F4 reconciliation is
+ * the backstop for the resulting orphaned Zernio post. Returns whether it
+ * applied. System ctx (the job); audited as actor:system.
+ */
+export async function persistZernioPostId(
+  ctx: AuthCtx,
+  input: { postId: string; zernioPostId: string },
+): Promise<{ applied: boolean }> {
+  const [updated] = await db.batch([
+    db
+      .update(posts)
+      .set({ zernioPostId: input.zernioPostId })
+      .where(
+        and(
+          orgScope(ctx, posts),
+          eq(posts.id, input.postId),
+          eq(posts.status, "SCHEDULED"),
+        ),
+      )
+      .returning({ id: posts.id }),
+    buildAuditInsert(ctx, {
+      action: "post.zernio_created",
+      entityType: "post",
+      entityId: input.postId,
+      metadata: { zernioPostId: input.zernioPostId },
+    }),
+  ]);
+  return { applied: updated.length > 0 };
+}
+
+/**
+ * Revert a SCHEDULED post to APPROVED (F1): clears `scheduled_for`/
+ * `scheduled_tz`/`zernio_post_id` and deletes its `post_platforms` rows, atomic.
+ * Shared by TWO paths, distinguished by `auditAction`:
+ *   - the create-job onFailure (`post.schedule_reverted`) — Zernio create failed,
+ *     so nothing is stuck as SCHEDULED-without-a-Zernio-post;
+ *   - the unschedule job (`post.unschedule`) — after the Zernio post is deleted.
+ * CAS on `status='SCHEDULED'` (0-row → NotFound; a concurrent revert already ran).
+ *
+ * §13 hotspot: post state-machine transition + a scoping-sensitive write.
+ */
+export async function revertSchedule(
+  ctx: AuthCtx,
+  input: {
+    postId: string;
+    auditAction?: "post.unschedule" | "post.schedule_reverted";
+    /**
+     * Unschedule path only: the specific Zernio post the caller deleted. Guards
+     * the CAS so an at-least-once redelivery (or a revert racing a re-schedule)
+     * can't clear a NEWER Zernio post id from the DB while that newer post stays
+     * live in Zernio and publishes. Omitted by the create-onFailure path (no
+     * Zernio post was persisted yet).
+     */
+    expectedZernioPostId?: string;
+  },
+): Promise<{ id: string; status: PostStatus }> {
+  const post = await getPostForTransition(ctx, input.postId);
+  const next = transition(post.status, "unschedule");
+  const [updated] = await db.batch([
+    db
+      .update(posts)
+      .set({
+        status: next,
+        scheduledFor: null,
+        scheduledTz: null,
+        zernioPostId: null,
+      })
+      .where(
+        and(
+          orgScope(ctx, posts),
+          eq(posts.id, input.postId),
+          eq(posts.status, "SCHEDULED"),
+          ...(input.expectedZernioPostId
+            ? [eq(posts.zernioPostId, input.expectedZernioPostId)]
+            : []),
+        ),
+      )
+      .returning({ id: posts.id }),
+    db
+      .delete(postPlatforms)
+      .where(
+        and(
+          orgScope(ctx, postPlatforms),
+          eq(postPlatforms.postId, input.postId),
+        ),
+      ),
+    buildAuditInsert(ctx, {
+      action: input.auditAction ?? "post.unschedule",
+      entityType: "post",
+      entityId: input.postId,
+      metadata: { from: post.status, to: next },
+    }),
+  ]);
+  if (updated.length === 0) throw new NotFoundError("post", input.postId);
+  return { id: input.postId, status: next };
+}
+
+/**
  * Posts awaiting a decision (E2 cross-brand review queue): IN_REVIEW (actionable
  * internally) + CLIENT_REVIEW (read-only "waiting on client" — E4 acts on it).
  * Hydrates each post's current-version content, author name, and brand name for
@@ -545,4 +734,162 @@ export async function countPendingReview(
     );
   // count(*) returns a bigint string on the wire — coerce to number.
   return Number(row?.n ?? 0);
+}
+
+/**
+ * Every post for a brand (F1 per-brand Posts list), org+brand scoped, newest
+ * first, ARCHIVED excluded. Hydrates the first caption + target platforms (from
+ * the current version's content), status, author name, and `scheduled_for` for
+ * the list row. `statuses` optionally narrows to a status-tab set (empty/omitted
+ * → all non-archived).
+ */
+export type BrandPost = {
+  id: string;
+  status: PostStatus;
+  content: PostContent | null;
+  scheduledFor: Date | null;
+  createdAt: Date;
+  createdByName: string | null;
+};
+
+export async function listPostsForBrand(
+  ctx: AuthCtx,
+  brandId: string,
+  filter?: { statuses?: PostStatus[] },
+): Promise<BrandPost[]> {
+  assertBrandAccess(ctx, brandId);
+  const statuses = filter?.statuses;
+  const rows = await db
+    .select({
+      id: posts.id,
+      status: posts.status,
+      content: postVersions.content,
+      scheduledFor: posts.scheduledFor,
+      createdAt: posts.createdAt,
+      createdByName: user.name,
+    })
+    .from(posts)
+    .leftJoin(
+      postVersions,
+      and(
+        orgScope(ctx, postVersions),
+        eq(postVersions.id, posts.currentVersionId),
+      ),
+    )
+    .leftJoin(member, eq(member.id, posts.createdBy))
+    .leftJoin(user, eq(user.id, member.userId))
+    .where(
+      and(
+        orgScope(ctx, posts),
+        eq(posts.brandId, brandId),
+        statuses && statuses.length > 0
+          ? inArray(posts.status, statuses)
+          : sql`${posts.status} <> 'ARCHIVED'`,
+      ),
+    )
+    .orderBy(desc(posts.createdAt));
+  return rows.map((r) => ({
+    id: r.id,
+    // Cast: the posts_status_check CHECK guarantees a PostStatus token.
+    status: r.status as PostStatus,
+    content: r.content == null ? null : parsePostContent(r.content),
+    scheduledFor: r.scheduledFor,
+    createdAt: r.createdAt,
+    createdByName: r.createdByName,
+  }));
+}
+
+/**
+ * One post with its current-version content for the F1 schedule flow: the
+ * schedule action reads `content.targets` (to resolve the accounts array) and
+ * the publish job reads per-platform captions + media ids. Org+brand scoped
+ * (cross-org / unassigned 404s like every §7 step-4 fetch); status is typed.
+ */
+export type SchedulePost = {
+  id: string;
+  brandId: string;
+  status: PostStatus;
+  scheduledFor: Date | null;
+  scheduledTz: string | null;
+  zernioPostId: string | null;
+  content: PostContent | null;
+};
+
+export async function getPostForSchedule(
+  ctx: AuthCtx,
+  postId: string,
+): Promise<SchedulePost> {
+  const [row] = await db
+    .select({
+      id: posts.id,
+      brandId: posts.brandId,
+      status: posts.status,
+      scheduledFor: posts.scheduledFor,
+      scheduledTz: posts.scheduledTz,
+      zernioPostId: posts.zernioPostId,
+      content: postVersions.content,
+    })
+    .from(posts)
+    .leftJoin(
+      postVersions,
+      and(
+        orgScope(ctx, postVersions),
+        eq(postVersions.id, posts.currentVersionId),
+      ),
+    )
+    .where(and(orgScope(ctx, posts), eq(posts.id, postId)))
+    .limit(1);
+  if (!row) throw new NotFoundError("post", postId);
+  assertBrandAccess(ctx, row.brandId);
+  return {
+    ...row,
+    // Cast: the posts_status_check CHECK guarantees status is a PostStatus token.
+    status: row.status as PostStatus,
+    content: row.content == null ? null : parsePostContent(row.content),
+  };
+}
+
+/**
+ * The materialized publish targets for a scheduled post (F1 publish job): each
+ * `post_platforms` row joined to its connected account, yielding the Zernio
+ * account id + platform the job needs to build the Zernio `platforms[]` payload.
+ * Org-scoped; `brandScope` defense-in-depth. System ctx in the job.
+ */
+export type PublishTarget = {
+  socialAccountId: string;
+  zernioAccountId: string;
+  platform: Platform;
+};
+
+export async function listPostPlatformTargets(
+  ctx: AuthCtx,
+  postId: string,
+): Promise<PublishTarget[]> {
+  const rows = await db
+    .select({
+      socialAccountId: postPlatforms.socialAccountId,
+      zernioAccountId: socialAccounts.zernioAccountId,
+      platform: socialAccounts.platform,
+    })
+    .from(postPlatforms)
+    .innerJoin(
+      socialAccounts,
+      and(
+        orgScope(ctx, socialAccounts),
+        eq(socialAccounts.id, postPlatforms.socialAccountId),
+      ),
+    )
+    .where(
+      and(
+        orgScope(ctx, postPlatforms),
+        eq(postPlatforms.postId, postId),
+        brandScope(ctx, postPlatforms.brandId),
+      ),
+    );
+  return rows.map((r) => ({
+    socialAccountId: r.socialAccountId,
+    zernioAccountId: r.zernioAccountId,
+    // Cast: the social_accounts_platform_check CHECK guarantees a Platform.
+    platform: r.platform as Platform,
+  }));
 }

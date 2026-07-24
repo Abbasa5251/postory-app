@@ -124,6 +124,26 @@ export const requestChangesSchema = z.object({
 export type RequestChangesInput = z.infer<typeof requestChangesSchema>;
 
 /**
+ * Schedule an APPROVED post (F1). The client sends a wall-clock `date`
+ * (YYYY-MM-DD) + `time` (HH:MM) that the user reads in the brand's timezone; the
+ * action converts it to a UTC instant against the brand's stored tz
+ * (`wallTimeToUtc`, §9) — never trusting a client-supplied timezone. The target
+ * accounts are resolved server-side from the post's content targets, not sent.
+ */
+export const schedulePostSchema = z.object({
+  postId: z.uuid("Post id is required."),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a valid date."),
+  time: z.string().regex(/^\d{2}:\d{2}$/, "Pick a valid time."),
+});
+export type SchedulePostInput = z.infer<typeof schedulePostSchema>;
+
+/** Unschedule a SCHEDULED post (F1): back to APPROVED + delete the Zernio post. */
+export const unschedulePostSchema = z.object({
+  postId: z.uuid("Post id is required."),
+});
+export type UnschedulePostInput = z.infer<typeof unschedulePostSchema>;
+
+/**
  * UTM tracked-link builder input (C6). Client-only — the composer's link
  * helper parses the form through this, then `buildUtmUrl` composes the URL
  * that gets inserted into the caption as plain text (no persistence of its

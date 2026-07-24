@@ -7,6 +7,8 @@ import {
   accountsResponseSchema,
   connectResponseSchema,
   normalizeAccount,
+  normalizePostCreate,
+  postCreateResponseSchema,
   profileCreateResponseSchema,
   type AccountHealthEntry,
   type NormalizedAccount,
@@ -45,6 +47,13 @@ type RequestOptions = {
   body?: unknown;
   /** Idempotency-Key header, derived from our entity id (§7 I2). */
   idempotencyKey?: string;
+  /**
+   * `x-request-id` header — Zernio's documented idempotency key for POST
+   * /v1/posts (~5-min window; a repeat returns the original post). Distinct
+   * from `idempotencyKey`/`Idempotency-Key`, which the create-post endpoint
+   * does NOT honor. Derive from our post id.
+   */
+  requestId?: string;
 };
 
 /** Fetch + auth + timeout + HTTP-error mapping. Returns the raw Response. */
@@ -62,6 +71,7 @@ async function rawRequest(
   };
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
   if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
+  if (opts.requestId) headers["x-request-id"] = opts.requestId;
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
@@ -83,10 +93,19 @@ async function rawRequest(
   }
 
   if (!res.ok) {
-    // Never surface Zernio's raw body to callers; just status + a generic note.
+    // Best-effort parse of the error body so specific callers can act on it
+    // (e.g. the create-post 409 dedup carries `details.existingPostId`). The
+    // body is attached to the ZernioError, never surfaced to end users.
+    let body: unknown;
+    try {
+      body = await res.json();
+    } catch {
+      body = undefined;
+    }
     throw new ZernioError(`Zernio API returned ${res.status}`, {
       code: "HTTP_ERROR",
       status: res.status,
+      body,
     });
   }
   return res;
@@ -189,6 +208,103 @@ export async function disconnectAccount(
 ): Promise<void> {
   try {
     await rawRequest(`/accounts/${encodeURIComponent(zernioAccountId)}`, {
+      method: "DELETE",
+    });
+  } catch (error) {
+    if (error instanceof ZernioError && error.status === 404) return;
+    throw error;
+  }
+}
+
+/** One media reference in a Zernio post (public HTTPS URL — Zernio pulls it). */
+export type ZernioMediaItem = {
+  type: "image" | "video" | "gif" | "document";
+  url: string;
+  altText?: string;
+};
+
+/** One platform target in a Zernio post (F1). */
+export type ZernioPlatformEntry = {
+  /** Zernio platform slug (from PlatformConfig.zernioSlug, not our enum). */
+  platform: string;
+  /** The connected account's Zernio id (social_accounts.zernio_account_id). */
+  accountId: string;
+  /** Per-platform caption override (POSTORY's per-platform captions, C3). */
+  customContent?: string;
+  /** Per-platform media override (POSTORY's per-platform attachments, C4). */
+  customMedia?: ZernioMediaItem[];
+  /** Per-platform required/optional data (e.g. YouTube title, TikTok consent). */
+  platformSpecificData?: Record<string, unknown>;
+};
+
+export type CreatePostInput = {
+  /** Base caption; per-platform overrides ride each entry's `customContent`. */
+  content: string;
+  title?: string;
+  mediaItems?: ZernioMediaItem[];
+  platforms: ZernioPlatformEntry[];
+  /**
+   * The absolute publish instant as an ISO-8601 UTC string. We resolve the
+   * brand-tz wall time to UTC on our side (`wallTimeToUtc`) and send that
+   * instant; `timezone` below travels as metadata (Zernio's spec example pairs
+   * a `Z` instant with an IANA zone). ⚠️ VERIFY (§3, R1-style): confirm Zernio
+   * does NOT re-interpret `scheduledFor` within `timezone` — if it does, every
+   * non-UTC brand would publish offset-shifted.
+   */
+  scheduledFor: string;
+  /** The brand's IANA zone, sent alongside the absolute instant (metadata). */
+  timezone: string;
+};
+
+/**
+ * Create a scheduled Zernio post (F1 — ADR-001: Zernio post created at schedule
+ * time). `requestId` (our post id) rides the `x-request-id` header so an Inngest
+ * step retry within Zernio's ~5-min window returns the original post instead of
+ * duplicating it. Returns the Zernio post id to persist as `posts.zernio_post_id`.
+ */
+export async function createPost(
+  input: CreatePostInput,
+  requestId: string,
+): Promise<{ zernioPostId: string }> {
+  try {
+    const raw = await request("/posts", postCreateResponseSchema, {
+      method: "POST",
+      body: input,
+      requestId,
+    });
+    return normalizePostCreate(raw);
+  } catch (error) {
+    // Zernio's 24h content-hash dedup returns 409 when this exact content was
+    // already scheduled to this account (independent of x-request-id — e.g. a
+    // retry landing past the ~5-min id window, or an unschedule→reschedule of
+    // unchanged content). The original post already exists at Zernio, so this is
+    // an idempotent success: adopt `details.existingPostId` instead of failing
+    // (which would revert our post to APPROVED while the Zernio post stays live).
+    if (error instanceof ZernioError && error.status === 409) {
+      const existingId = existingPostIdFrom(error.body);
+      if (existingId) return { zernioPostId: existingId };
+    }
+    throw error;
+  }
+}
+
+/** Pull `details.existingPostId` out of a Zernio 409 dedup body, if present. */
+function existingPostIdFrom(body: unknown): string | undefined {
+  if (typeof body !== "object" || body === null) return undefined;
+  const details = (body as { details?: unknown }).details;
+  if (typeof details !== "object" || details === null) return undefined;
+  const id = (details as { existingPostId?: unknown }).existingPostId;
+  return typeof id === "string" && id.length > 0 ? id : undefined;
+}
+
+/**
+ * Delete a Zernio post (F1 unschedule). Idempotent-safe: a 404 for an
+ * already-removed post is swallowed (mirrors `disconnectAccount`) so a retry or
+ * a race doesn't fail the job.
+ */
+export async function deletePost(zernioPostId: string): Promise<void> {
+  try {
+    await rawRequest(`/posts/${encodeURIComponent(zernioPostId)}`, {
       method: "DELETE",
     });
   } catch (error) {

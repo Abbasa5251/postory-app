@@ -39,3 +39,83 @@ export function isValidTimeZone(tz: unknown): tz is string {
     return false;
   }
 }
+
+/**
+ * The offset (ms) between wall-clock time in `tz` and UTC at a given instant:
+ * `wallClock(instant, tz) - instant`. Negative for zones behind UTC (e.g.
+ * America/New_York), positive for zones ahead (e.g. Asia/Kolkata). Used to
+ * invert a wall-clock time back to the UTC instant it names in a zone.
+ */
+function zoneOffsetMs(instant: Date, tz: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    hour12: false,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).formatToParts(instant);
+  const map: Record<string, number> = {};
+  for (const p of parts)
+    if (p.type !== "literal") map[p.type] = Number(p.value);
+  // Intl can render midnight as hour "24"; normalize to 0.
+  const wallAsUtc = Date.UTC(
+    map.year,
+    map.month - 1,
+    map.day,
+    map.hour % 24,
+    map.minute,
+    map.second,
+  );
+  return wallAsUtc - instant.getTime();
+}
+
+/**
+ * Convert a wall-clock date + time in an IANA zone to the UTC `Date` it names.
+ * F1: the schedule dialog collects a `YYYY-MM-DD` date and `HH:MM` time that
+ * the user reads in the brand's timezone; the DB stores UTC `timestamptz`
+ * (AGENTS.md §9 — store UTC, schedule with the brand's IANA tz, format at the
+ * edge). The publish job hands Zernio this same absolute UTC instant (as an ISO
+ * string) plus the brand's IANA zone as metadata — see `CreatePostInput`.
+ *
+ * The offset is refined once so DST boundaries resolve to a consistent instant.
+ * Throws on a malformed date/time or an invalid timezone.
+ */
+export function wallTimeToUtc(date: string, time: string, tz: string): Date {
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  const timeMatch = /^(\d{2}):(\d{2})$/.exec(time);
+  if (!dateMatch || !timeMatch) {
+    throw new RangeError(`Invalid date/time: "${date}" "${time}".`);
+  }
+  if (!isValidTimeZone(tz)) throw new RangeError(`Invalid timezone: "${tz}".`);
+
+  const [, y, mo, d] = dateMatch.map(Number);
+  const [, h, mi] = timeMatch.map(Number);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59) {
+    throw new RangeError(`Out-of-range date/time: "${date}" "${time}".`);
+  }
+
+  // Interpret the wall components as if they were UTC, then subtract the zone
+  // offset at that (approximate) instant; refine once for DST transitions.
+  const guess = Date.UTC(y, mo - 1, d, h, mi);
+  // Reject impossible calendar dates that the range check above misses (e.g.
+  // 2026-02-31): Date.UTC would silently overflow (→ Mar 3). The client input is
+  // hostile (§7), so round-trip the components and fail on any drift.
+  const g = new Date(guess);
+  if (
+    g.getUTCFullYear() !== y ||
+    g.getUTCMonth() !== mo - 1 ||
+    g.getUTCDate() !== d ||
+    g.getUTCHours() !== h ||
+    g.getUTCMinutes() !== mi
+  ) {
+    throw new RangeError(`Impossible calendar date: "${date}" "${time}".`);
+  }
+  const firstOffset = zoneOffsetMs(new Date(guess), tz);
+  let utc = guess - firstOffset;
+  const refinedOffset = zoneOffsetMs(new Date(utc), tz);
+  if (refinedOffset !== firstOffset) utc = guess - refinedOffset;
+  return new Date(utc);
+}
