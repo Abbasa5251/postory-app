@@ -76,13 +76,18 @@ async function notifyClientDecision(
  * Client approves a post (E4): CLIENT_REVIEW → APPROVED. The DAL runs the §5
  * state machine (rejects any non-CLIENT_REVIEW post) + records the token-stage
  * decision + audit; the token is re-scoped to the post in the DAL.
+ *
+ * Deliberately does NOT revalidate the agency's surfaces: those pages are all
+ * dynamic (`getAuthCtx`) and refetch on their own, and revalidatePath from a
+ * portal request would refresh THIS (portal) route — re-running the server page
+ * against a post that just left CLIENT_REVIEW → a 404 that clobbers the client's
+ * confirmation. The team learns of the decision via the E3 notification below.
  */
 export const clientApprovePost = withPortalAction(
   clientApproveSchema,
   "approve",
   async (data, ctx) => {
     const result = await portalApprovePost(ctx, { postId: data.postId });
-    revalidatePostSurfaces(result.brandId);
     await notifyClientDecision(result, ctx, "approved");
     return { status: result.status };
   },
@@ -90,7 +95,8 @@ export const clientApprovePost = withPortalAction(
 
 /**
  * Client requests changes (E4): CLIENT_REVIEW → CHANGES_REQUESTED with a note.
- * The post returns to the agency's edit loop.
+ * The post returns to the agency's edit loop. No portal-side revalidation (see
+ * clientApprovePost).
  */
 export const clientRequestChanges = withPortalAction(
   clientRequestChangesSchema,
@@ -100,7 +106,6 @@ export const clientRequestChanges = withPortalAction(
       postId: data.postId,
       note: data.note,
     });
-    revalidatePostSurfaces(result.brandId);
     await notifyClientDecision(result, ctx, "changes_requested", data.note);
     return { status: result.status };
   },
