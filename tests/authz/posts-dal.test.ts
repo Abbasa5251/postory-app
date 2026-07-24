@@ -650,6 +650,25 @@ describe("schedulePost — APPROVED → SCHEDULED, materializes post_platforms (
     ).rejects.toBeInstanceOf(NotFoundError);
     expect(update).not.toHaveBeenCalled();
   });
+
+  it("rejects an empty socialAccountIds set with no write", async () => {
+    // The action always resolves ≥1 account; an empty set is a caller bug and
+    // must never materialize a scheduled-but-target-less post.
+    makeSelectChain(select, [{ ...POST_ROW, status: "APPROVED" }]);
+    captureUpdate(update, [{ id: "post_1" }]);
+    const inserts = captureInserts(insert);
+    makeBatch(batch);
+    await expect(
+      schedulePost(adminCtx, {
+        postId: "post_1",
+        scheduledForUtc: new Date("2026-08-01T16:00:00.000Z"),
+        tz: "UTC",
+        socialAccountIds: [],
+      }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    expect(update).not.toHaveBeenCalled();
+    expect(inserts).toHaveLength(0);
+  });
 });
 
 describe("persistZernioPostId — SCHEDULED CAS + audit (F1)", () => {
@@ -699,6 +718,7 @@ describe("revertSchedule — SCHEDULED → APPROVED, clears schedule + platforms
     expect(result).toEqual({ id: "post_1", status: "APPROVED" });
     expect(type(upd.set).status).toBe("APPROVED");
     expect(type(upd.set).scheduledFor).toBe(null);
+    expect(type(upd.set).scheduledTz).toBe(null);
     expect(type(upd.set).zernioPostId).toBe(null);
     // The post_platforms delete is org-scoped (tenancy on the delete, §6).
     const delWhere = renderedSql(delCall.where!);

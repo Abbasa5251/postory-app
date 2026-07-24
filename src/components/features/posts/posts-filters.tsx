@@ -20,7 +20,7 @@ export function PostsFilters() {
   return (
     <div
       className="flex flex-wrap gap-1.5"
-      role="tablist"
+      role="group"
       aria-label="Filter posts by status"
     >
       {POST_TABS.map((tab) => {
@@ -29,8 +29,7 @@ export function PostsFilters() {
           <button
             key={tab}
             type="button"
-            role="tab"
-            aria-selected={active}
+            aria-pressed={active}
             onClick={() => void setFilters({ status: tab })}
             className={cn(
               "rounded-full px-3 py-1 text-sm font-medium transition-colors",

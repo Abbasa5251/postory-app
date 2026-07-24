@@ -843,6 +843,7 @@ export async function getPostForSchedule(
   assertBrandAccess(ctx, row.brandId);
   return {
     ...row,
+    // Cast: the posts_status_check CHECK guarantees status is a PostStatus token.
     status: row.status as PostStatus,
     content: row.content == null ? null : parsePostContent(row.content),
   };
@@ -888,6 +889,7 @@ export async function listPostPlatformTargets(
   return rows.map((r) => ({
     socialAccountId: r.socialAccountId,
     zernioAccountId: r.zernioAccountId,
+    // Cast: the social_accounts_platform_check CHECK guarantees a Platform.
     platform: r.platform as Platform,
   }));
 }

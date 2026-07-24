@@ -100,6 +100,19 @@ export function wallTimeToUtc(date: string, time: string, tz: string): Date {
   // Interpret the wall components as if they were UTC, then subtract the zone
   // offset at that (approximate) instant; refine once for DST transitions.
   const guess = Date.UTC(y, mo - 1, d, h, mi);
+  // Reject impossible calendar dates that the range check above misses (e.g.
+  // 2026-02-31): Date.UTC would silently overflow (→ Mar 3). The client input is
+  // hostile (§7), so round-trip the components and fail on any drift.
+  const g = new Date(guess);
+  if (
+    g.getUTCFullYear() !== y ||
+    g.getUTCMonth() !== mo - 1 ||
+    g.getUTCDate() !== d ||
+    g.getUTCHours() !== h ||
+    g.getUTCMinutes() !== mi
+  ) {
+    throw new RangeError(`Impossible calendar date: "${date}" "${time}".`);
+  }
   const firstOffset = zoneOffsetMs(new Date(guess), tz);
   let utc = guess - firstOffset;
   const refinedOffset = zoneOffsetMs(new Date(utc), tz);
