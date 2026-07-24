@@ -328,4 +328,24 @@ describe("listClientLinkStatuses — org-scoped batch active-token read", () => 
     expect(statuses.size).toBe(0);
     expect(select).not.toHaveBeenCalled();
   });
+
+  it("brand-scopes the query for a brand-narrowed caller (§6.4)", async () => {
+    const chain = makeSelectChain(select, []);
+    await listClientLinkStatuses(
+      memberCtx({ role: "creator", brandIds: ["brand_1"] }),
+      [P1],
+    );
+    const { sql, params } = renderedWhere(chain);
+    expect(sql).toContain("brand_id");
+    expect(params).toContain("brand_1");
+  });
+
+  it("maps every post in a multi-post token's scope, not just the first", async () => {
+    const P2 = "22222222-2222-4222-8222-222222222222";
+    const exp = new Date(Date.now() + 60_000);
+    makeSelectChain(select, [{ scope: { postIds: [P1, P2] }, expiresAt: exp }]);
+    const statuses = await listClientLinkStatuses(adminCtx, [P1, P2]);
+    expect(statuses.get(P1)).toEqual({ active: true, expiresAt: exp });
+    expect(statuses.get(P2)).toEqual({ active: true, expiresAt: exp });
+  });
 });

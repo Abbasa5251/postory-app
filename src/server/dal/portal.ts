@@ -16,7 +16,7 @@ import { type PostStatus, transition } from "@/server/domain/post-state";
 import { generatePortalToken } from "@/server/services/portal-token";
 import { buildClientApprovalInsert, nextClientRound } from "./approvals";
 import { buildAuditInsert, buildPortalAuditInsert } from "./audit";
-import { orgScope } from "./scope";
+import { brandScope, orgScope } from "./scope";
 import type { AuthCtx, PortalCtx } from "./types";
 
 /**
@@ -493,6 +493,10 @@ export async function listClientLinkStatuses(
     .where(
       and(
         orgScope(ctx, portalTokens),
+        // Defense-in-depth (§6.4), symmetric with getMediaByIds/listPostsForReview:
+        // a caller narrowed to specific brands can never see a link for a token
+        // outside those brands, even if a stale postId slips into the input.
+        brandScope(ctx, portalTokens.brandId),
         eq(portalTokens.capability, "approve"),
         isNull(portalTokens.revokedAt),
         gt(portalTokens.expiresAt, new Date()),
@@ -504,10 +508,13 @@ export async function listClientLinkStatuses(
   for (const row of rows) {
     const parsed = approveScopeSchema.safeParse(row.scope);
     if (!parsed.success) continue;
-    const postId = parsed.data.postIds[0];
-    // Newest first → the first token seen for a post is the current one.
-    if (postId && wanted.has(postId) && !statuses.has(postId)) {
-      statuses.set(postId, { active: true, expiresAt: row.expiresAt });
+    // A token's scope is an array (today one post per token, but the shape
+    // allows more) — record every scoped post that was requested, not just the
+    // first. Newest first → the first token seen for a post is the current one.
+    for (const postId of parsed.data.postIds) {
+      if (wanted.has(postId) && !statuses.has(postId)) {
+        statuses.set(postId, { active: true, expiresAt: row.expiresAt });
+      }
     }
   }
   return statuses;
