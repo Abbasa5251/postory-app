@@ -1,6 +1,6 @@
 import "server-only";
 import { toPlainText } from "@/lib/mentions";
-import type { PostContent } from "@/lib/validation/posts";
+import { firstCaption } from "@/lib/validation/posts";
 import { env } from "@/lib/env/server";
 import { getSystemCtx } from "@/server/auth/context";
 import { listBrandMemberIds } from "@/server/dal/brand-members";
@@ -24,13 +24,6 @@ import { inngest } from "../client";
 import { postNotificationEvent } from "../events";
 
 const JOB_NAME = "post/notification.requested";
-
-/** First target's caption — the email's quoted excerpt. */
-function firstCaption(content: PostContent | null): string {
-  if (!content) return "";
-  const platform = content.targets[0];
-  return platform ? (content.variants[platform]?.caption ?? "") : "";
-}
 
 /**
  * Post notification fan-out (E3). Turns a `post/notification.requested` event

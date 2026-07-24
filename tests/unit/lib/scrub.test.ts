@@ -32,12 +32,19 @@ describe("scrubSentryEvent", () => {
       request: { url: "https://app.test/portal/approve/TOKEN" },
       breadcrumbs: [
         {
-          data: { from: "/portal/approve/TOKEN", to: "/portal/approve/TOKEN" },
+          data: {
+            url: "https://app.test/portal/approve/TOKEN",
+            from: "/portal/approve/TOKEN",
+            to: "/portal/approve/TOKEN",
+          },
         },
         { data: undefined },
       ],
     });
     expect(event.request?.url).toBe("https://app.test/portal/approve/[token]");
+    expect(event.breadcrumbs?.[0]?.data?.url).toBe(
+      "https://app.test/portal/approve/[token]",
+    );
     expect(event.breadcrumbs?.[0]?.data?.from).toBe("/portal/approve/[token]");
     expect(event.breadcrumbs?.[0]?.data?.to).toBe("/portal/approve/[token]");
   });

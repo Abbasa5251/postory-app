@@ -1,5 +1,5 @@
 import "server-only";
-import type { PostContent } from "@/lib/validation/posts";
+import { firstCaption } from "@/lib/validation/posts";
 import { env } from "@/lib/env/server";
 import { getSystemCtx } from "@/server/auth/context";
 import { getBrandById } from "@/server/dal/brands";
@@ -12,13 +12,6 @@ import { inngest } from "../client";
 import { clientReviewEnteredEvent } from "../events";
 
 const JOB_NAME = "portal/client_review.entered";
-
-/** First target's caption — the email's quoted excerpt. */
-function firstCaption(content: PostContent | null): string {
-  if (!content) return "";
-  const platform = content.targets[0];
-  return platform ? (content.variants[platform]?.caption ?? "") : "";
-}
 
 /**
  * Client-review entry side-effect (E4, §5). When a post enters CLIENT_REVIEW
@@ -52,12 +45,26 @@ export const clientReviewJob = inngest.createFunction(
         getActiveOrgName(ctx),
       ]);
       return {
+        status: post.status,
         clientContactEmail: brand.clientContactEmail,
         brandName: brand.name,
         orgName: orgName ?? "Your agency",
         captionExcerpt: firstCaption(post.content),
       };
     });
+
+    // The post may have left CLIENT_REVIEW between the event and this job (a
+    // resend racing an edit/archive/decision). Don't mint a live token + email
+    // a link that would 404 — skip if it's no longer awaiting the client.
+    if (prepared.status !== "CLIENT_REVIEW") {
+      log.warn("client-review entry: post no longer awaiting client review", {
+        event: "portal.client_review.not_in_review",
+        orgId: data.orgId,
+        postId: data.postId,
+        status: prepared.status,
+      });
+      return { issued: false, sent: false, reason: "not_in_review" };
+    }
 
     // No client contact on file → nothing to send. The post still parks in
     // CLIENT_REVIEW with a token an agency can resend once a contact is set.

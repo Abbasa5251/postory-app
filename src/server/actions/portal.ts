@@ -115,8 +115,12 @@ async function scopedBrandId(ctx: MemberCtx, postId: string): Promise<string> {
 /**
  * Agency "resend client link" (E4): re-fire the CLIENT_REVIEW-entry event so the
  * job issues a FRESH token (invalidating the old) and re-emails the client.
- * Sent WITHOUT an idempotency id so a resend always runs (unlike the automatic
- * entry, which dedupes on post+version). post:approve gates it.
+ * post:approve gates it.
+ *
+ * Debounced with a per-minute idempotency bucket (`postId` + current minute):
+ * a double-click / retry within the same minute is deduped by Inngest (one
+ * token, one email), while a deliberate resend a minute later still runs. This
+ * differs from the automatic entry, which dedupes on post+version.
  *
  * Guarded to CLIENT_REVIEW: resending for any other status would mint a live
  * `approve` token and email the client a magic link that just 404s (the portal
@@ -131,12 +135,16 @@ export const resendClientLink = withAction(
     if (post.status !== "CLIENT_REVIEW") {
       throw new TransitionError("This post isn’t awaiting client review.");
     }
+    const minuteBucket = Math.floor(Date.now() / 60_000);
     await inngest.send(
-      clientReviewEnteredEvent.create({
-        orgId: ctx.orgId,
-        brandId: post.brandId,
-        postId: data.postId,
-      }),
+      clientReviewEnteredEvent.create(
+        {
+          orgId: ctx.orgId,
+          brandId: post.brandId,
+          postId: data.postId,
+        },
+        { id: `portal:resend:${data.postId}:${minuteBucket}` },
+      ),
     );
     revalidatePostSurfaces(post.brandId);
     return { ok: true };

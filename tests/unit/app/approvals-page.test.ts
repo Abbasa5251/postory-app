@@ -39,7 +39,7 @@ vi.mock("@/server/dal/accounts", () => ({
 }));
 vi.mock("@/server/dal/media", () => ({ getMediaByIds: vi.fn(async () => []) }));
 vi.mock("@/server/dal/portal", () => ({
-  getClientLinkStatus: vi.fn(async () => ({ active: false, expiresAt: null })),
+  listClientLinkStatuses: vi.fn(async () => new Map()),
 }));
 vi.mock("@/server/dal/comments", () => ({
   listCommentsForPosts: vi.fn(async () => new Map()),

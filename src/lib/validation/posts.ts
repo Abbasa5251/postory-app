@@ -150,5 +150,16 @@ export function parsePostContent(value: unknown): PostContent {
   return postContentSchema.parse(value);
 }
 
+/**
+ * The first target platform's caption (or "" when there's no content/target/
+ * caption) — the excerpt the notification emails quote. Shared by the E3 + E4
+ * notification jobs (§4 — single source, don't re-inline).
+ */
+export function firstCaption(content: PostContent | null): string {
+  if (!content) return "";
+  const platform = content.targets[0];
+  return platform ? (content.variants[platform]?.caption ?? "") : "";
+}
+
 // Re-export for consumers that only need the platform type alongside content.
 export type { Platform };

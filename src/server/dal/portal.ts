@@ -1,6 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/db/db";
 import { organization } from "@/db/schemas/auth";
 import { portalTokens } from "@/db/schemas/approvals";
@@ -10,6 +10,7 @@ import { postVersions, posts } from "@/db/schemas/posts";
 import type { Platform } from "@/lib/platforms/config";
 import type { PostContent } from "@/lib/validation/posts";
 import { parsePostContent } from "@/lib/validation/posts";
+import { approveScopeSchema } from "@/lib/validation/portal";
 import { NotFoundError, TransitionError } from "@/server/domain/errors";
 import { type PostStatus, transition } from "@/server/domain/post-state";
 import { generatePortalToken } from "@/server/services/portal-token";
@@ -472,27 +473,42 @@ export type ClientLinkStatus = {
 };
 
 /**
- * Whether a post currently has a live client link (E4 — the agency panel shows
- * "Sent to client · expires …"). Org-scoped; the newest active token wins.
+ * Live client-link status for MANY posts in ONE query (E4 — the approvals page
+ * shows "Sent to client · expires …" per CLIENT_REVIEW post). Replaces an N+1
+ * of per-post reads. Returns a Map keyed by post id containing ONLY posts that
+ * currently have an active (unrevoked, unexpired) token; a post absent from the
+ * map has no active link. Org-scoped; the newest token wins per post. The scope
+ * jsonb is matched with the same `@>` containment predicate as elsewhere, then
+ * the post id is read back from the (validated) scope.
  */
-export async function getClientLinkStatus(
+export async function listClientLinkStatuses(
   ctx: AuthCtx,
-  input: { brandId: string; postId: string },
-): Promise<ClientLinkStatus> {
-  const [row] = await db
-    .select({ expiresAt: portalTokens.expiresAt })
+  postIds: string[],
+): Promise<Map<string, ClientLinkStatus>> {
+  const statuses = new Map<string, ClientLinkStatus>();
+  if (postIds.length === 0) return statuses;
+  const rows = await db
+    .select({ scope: portalTokens.scope, expiresAt: portalTokens.expiresAt })
     .from(portalTokens)
     .where(
       and(
         orgScope(ctx, portalTokens),
-        eq(portalTokens.brandId, input.brandId),
         eq(portalTokens.capability, "approve"),
         isNull(portalTokens.revokedAt),
         gt(portalTokens.expiresAt, new Date()),
-        scopeContainsPost(input.postId),
+        or(...postIds.map(scopeContainsPost)),
       ),
     )
-    .orderBy(desc(portalTokens.createdAt))
-    .limit(1);
-  return { active: Boolean(row), expiresAt: row?.expiresAt ?? null };
+    .orderBy(desc(portalTokens.createdAt));
+  const wanted = new Set(postIds);
+  for (const row of rows) {
+    const parsed = approveScopeSchema.safeParse(row.scope);
+    if (!parsed.success) continue;
+    const postId = parsed.data.postIds[0];
+    // Newest first → the first token seen for a post is the current one.
+    if (postId && wanted.has(postId) && !statuses.has(postId)) {
+      statuses.set(postId, { active: true, expiresAt: row.expiresAt });
+    }
+  }
+  return statuses;
 }

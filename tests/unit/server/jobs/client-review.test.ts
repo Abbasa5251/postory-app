@@ -49,6 +49,7 @@ vi.mock("@/lib/env/server", () => ({
 beforeEach(() => {
   vi.clearAllMocks();
   getDraftById.mockResolvedValue({
+    status: "CLIENT_REVIEW",
     content: {
       targets: ["instagram"],
       variants: { instagram: { caption: "Hello" } },
@@ -92,6 +93,27 @@ describe("clientReviewJob", () => {
     expect(arg.orgName).toBe("Studio");
     // The magic link carries the RAW token (never persisted) and points at the portal.
     expect(arg.url).toBe("https://app.test/portal/approve/RAWTOKEN123");
+  });
+
+  it("skips when the post has left CLIENT_REVIEW (raced edit/decision)", async () => {
+    getBrandById.mockResolvedValue({
+      name: "Acme",
+      clientContactEmail: "client@acme.co",
+    });
+    getDraftById.mockResolvedValue({
+      status: "CHANGES_REQUESTED",
+      content: { targets: ["instagram"], variants: {} },
+    });
+
+    const { result } = await run(base);
+
+    expect(result).toMatchObject({
+      issued: false,
+      sent: false,
+      reason: "not_in_review",
+    });
+    expect(issuePortalToken).not.toHaveBeenCalled();
+    expect(sendClientApprovalRequestEmail).not.toHaveBeenCalled();
   });
 
   it("skips (no token, no email) when the brand has no client contact", async () => {

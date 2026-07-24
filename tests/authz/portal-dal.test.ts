@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  getClientLinkStatus,
   getPortalMediaByIds,
   getPortalPost,
   issuePortalToken,
+  listClientLinkStatuses,
   portalApprovePost,
   portalRequestChanges,
   revokeClientLink,
@@ -301,26 +301,31 @@ describe("revokeClientLink — org-scoped revoke + audit (atomic)", () => {
   });
 });
 
-describe("getClientLinkStatus — org-scoped active-token read", () => {
-  it("reports active + expiry when a live token exists", async () => {
+describe("listClientLinkStatuses — org-scoped batch active-token read", () => {
+  // post ids are real uuids — the scope is validated with approveScopeSchema.
+  const P1 = "11111111-1111-4111-8111-111111111111";
+
+  it("returns active + expiry for posts with a live token, org-scoped", async () => {
     const exp = new Date(Date.now() + 60_000);
-    const chain = makeSelectChain(select, [{ expiresAt: exp }]);
-    const status = await getClientLinkStatus(adminCtx, {
-      brandId: "brand_1",
-      postId: "post_1",
-    });
-    expect(status).toEqual({ active: true, expiresAt: exp });
+    const chain = makeSelectChain(select, [
+      { scope: { postIds: [P1] }, expiresAt: exp },
+    ]);
+    const statuses = await listClientLinkStatuses(adminCtx, [P1]);
+    expect(statuses.get(P1)).toEqual({ active: true, expiresAt: exp });
     const { sql, params } = renderedWhere(chain);
     expect(sql).toContain("org_id");
     expect(params).toContain("org_1");
   });
 
-  it("reports inactive when there is no live token", async () => {
+  it("omits posts with no live token (absent from the map)", async () => {
     makeSelectChain(select, []);
-    const status = await getClientLinkStatus(adminCtx, {
-      brandId: "brand_1",
-      postId: "post_1",
-    });
-    expect(status).toEqual({ active: false, expiresAt: null });
+    const statuses = await listClientLinkStatuses(adminCtx, [P1]);
+    expect(statuses.has(P1)).toBe(false);
+  });
+
+  it("no query for an empty post list", async () => {
+    const statuses = await listClientLinkStatuses(adminCtx, []);
+    expect(statuses.size).toBe(0);
+    expect(select).not.toHaveBeenCalled();
   });
 });

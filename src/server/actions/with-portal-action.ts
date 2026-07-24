@@ -27,7 +27,10 @@ const RATE_WINDOW_SECONDS = 60;
  * to the SAME UNAUTHORIZED result (no existence leak). The input schema MUST
  * include the raw `token`.
  */
-export function withPortalAction<TSchema extends z.ZodType, TData>(
+export function withPortalAction<
+  TSchema extends z.ZodType<{ token: string }>,
+  TData,
+>(
   schema: TSchema,
   capability: PortalCtx["capability"],
   handler: (data: z.infer<TSchema>, ctx: PortalCtx) => Promise<TData>,
@@ -68,9 +71,9 @@ export function withPortalAction<TSchema extends z.ZodType, TData>(
         };
       }
 
-      // 3. RESOLVE the token → PortalCtx (the credential; no session).
-      // Every portal input schema carries `token` — read it off the parsed data.
-      const { token } = parsed.data as { token: string };
+      // 3. RESOLVE the token → PortalCtx (the credential; no session). The
+      // schema constraint guarantees the parsed data carries `token`.
+      const { token } = parsed.data;
       const ctx = await getPortalCtx(token);
       // 4. AUTHORIZE: valid token AND the right capability. A wrong/expired/
       //    revoked/wrong-capability token is indistinguishable (§7 — no leak).
