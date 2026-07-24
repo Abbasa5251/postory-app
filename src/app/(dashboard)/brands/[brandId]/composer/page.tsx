@@ -45,7 +45,10 @@ export default async function ComposerPage({
           title="Connect an account first"
           description="The composer publishes to a brand's connected social accounts. Connect at least one to start drafting."
           action={
-            <Button render={<Link href={`/brands/${brandId}/accounts`} />}>
+            <Button
+              nativeButton={false}
+              render={<Link href={`/brands/${brandId}/accounts`} />}
+            >
               Go to Connections
             </Button>
           }

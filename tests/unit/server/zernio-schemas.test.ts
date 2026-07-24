@@ -3,6 +3,8 @@ import {
   accountsResponseSchema,
   healthToStatus,
   normalizeAccount,
+  normalizePostCreate,
+  postCreateResponseSchema,
   profileCreateResponseSchema,
   zernioAccountSchema,
 } from "@/server/services/zernio/schemas";
@@ -37,6 +39,37 @@ describe("Zernio response schemas", () => {
       accounts: [{ _id: "a1", platform: "instagram", somethingNew: 1 }],
     });
     expect(parsed.accounts[0]._id).toBe("a1");
+  });
+});
+
+describe("postCreateResponseSchema / normalizePostCreate (F1)", () => {
+  it("reads the id from `post` on a fresh create", () => {
+    const parsed = postCreateResponseSchema.parse({
+      message: "ok",
+      post: { _id: "zp_1", status: "scheduled", extra: true },
+    });
+    expect(normalizePostCreate(parsed)).toEqual({ zernioPostId: "zp_1" });
+  });
+
+  it("reads the id from `existingPost` on an x-request-id retry (idempotency)", () => {
+    // Within the ~5-min window Zernio returns 200 with the original under
+    // `existingPost` (NOT `post`) — the retry must still yield the same id.
+    const parsed = postCreateResponseSchema.parse({
+      existingPost: { _id: "zp_1", platforms: [{ platform: "instagram" }] },
+    });
+    expect(normalizePostCreate(parsed)).toEqual({ zernioPostId: "zp_1" });
+  });
+
+  it("throws when neither key carries a post", () => {
+    const parsed = postCreateResponseSchema.parse({ message: "weird" });
+    expect(() => normalizePostCreate(parsed)).toThrow();
+  });
+
+  it("requires the post _id", () => {
+    expect(
+      postCreateResponseSchema.safeParse({ post: { status: "scheduled" } })
+        .success,
+    ).toBe(false);
   });
 });
 

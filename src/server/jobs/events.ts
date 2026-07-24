@@ -67,6 +67,42 @@ export const clientReviewEnteredEvent = eventType(
 );
 
 /**
+ * Post scheduled (F1, §5 APPROVED → SCHEDULED). Emitted best-effort by the
+ * schedule action AFTER it has committed the transition + materialized the
+ * post_platforms targets; the job creates the Zernio post (ADR-001/ADR-003 — the
+ * network call runs off the request path) and persists `zernio_post_id`, and on
+ * permanent failure reverts the post to APPROVED so nothing is stuck SCHEDULED
+ * without a Zernio post. Fields are server-derived/trusted (from the ctx).
+ */
+export const postScheduleRequestedEvent = eventType("post/schedule.requested", {
+  schema: z.object({
+    orgId: z.string(),
+    brandId: z.string(),
+    postId: z.string(),
+  }),
+});
+
+/**
+ * Post unscheduled (F1, §5 SCHEDULED → APPROVED). Emitted best-effort by the
+ * unschedule action. The job DELETES the Zernio post FIRST, then reverts the
+ * post to APPROVED — a failed delete must NOT leave the post APPROVED while it's
+ * still live in Zernio and about to publish, so the transition happens only
+ * after the delete confirms (onFailure leaves it SCHEDULED; F4 is the backstop).
+ * `zernioPostId` is server-read from the post before sending.
+ */
+export const postUnscheduleRequestedEvent = eventType(
+  "post/unschedule.requested",
+  {
+    schema: z.object({
+      orgId: z.string(),
+      brandId: z.string(),
+      postId: z.string(),
+      zernioPostId: z.string(),
+    }),
+  },
+);
+
+/**
  * Already-normalized brand voice (B2) shared by the copy + adapt events — a
  * transform-free mirror of VoiceProfile so the Inngest schema (no transforms
  * allowed) accepts it. The action validates the stored jsonb before sending.

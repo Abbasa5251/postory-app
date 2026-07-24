@@ -94,6 +94,55 @@ describe("transition — client-stage edges (defined now, driven by E4)", () => 
   });
 });
 
+describe("transition — Epic F scheduling edges (F1)", () => {
+  it("APPROVED → schedule → SCHEDULED", () => {
+    expect(transition("APPROVED", "schedule")).toBe("SCHEDULED");
+  });
+
+  it("SCHEDULED → unschedule → APPROVED", () => {
+    expect(transition("SCHEDULED", "unschedule")).toBe("APPROVED");
+  });
+
+  it("schedule is only legal from APPROVED", () => {
+    for (const status of POST_STATUSES) {
+      if (status === "APPROVED") continue;
+      expect(() => transition(status, "schedule")).toThrow(TransitionError);
+    }
+  });
+
+  it("unschedule is only legal from SCHEDULED", () => {
+    for (const status of POST_STATUSES) {
+      if (status === "SCHEDULED") continue;
+      expect(() => transition(status, "unschedule")).toThrow(TransitionError);
+    }
+  });
+
+  it("PUBLISHING/PUBLISHED/FAILED are never produced by an action here (webhook-only)", () => {
+    // F1 adds `schedule`/`unschedule` but the publish lifecycle stays
+    // webhook-owned (§5): no action in this machine yields these.
+    const actions: PostAction[] = [
+      "submit",
+      "approve",
+      "request_changes",
+      "edit",
+      "archive",
+      "schedule",
+      "unschedule",
+      "client_approve",
+      "client_request_changes",
+    ];
+    for (const status of POST_STATUSES) {
+      for (const action of actions) {
+        if (!canTransition(status, action)) continue;
+        const next = transition(status, action, {
+          requiresClientApproval: true,
+        });
+        expect(["PUBLISHING", "PUBLISHED", "FAILED"]).not.toContain(next);
+      }
+    }
+  });
+});
+
 describe("transition — archive (§5: any live state → ARCHIVED)", () => {
   it("archives from every state except ARCHIVED", () => {
     for (const status of POST_STATUSES) {
@@ -162,6 +211,8 @@ describe("canTransition — the non-throwing UI predicate", () => {
       "request_changes",
       "edit",
       "archive",
+      "schedule",
+      "unschedule",
       "client_approve",
       "client_request_changes",
     ];

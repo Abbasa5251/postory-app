@@ -4,14 +4,21 @@ import {
   countPendingReview,
   createDraft,
   getDraftById,
+  getPostForSchedule,
+  listPostPlatformTargets,
+  listPostsForBrand,
   listPostsForReview,
+  persistZernioPostId,
   requestChanges,
+  revertSchedule,
+  schedulePost,
   submitPost,
   updateDraft,
 } from "@/server/dal/posts";
 import { ForbiddenError, NotFoundError } from "@/server/domain/errors";
-import { memberCtx } from "../helpers/ctx";
+import { memberCtx, systemCtx } from "../helpers/ctx";
 import {
+  captureDelete,
   captureInserts,
   captureUpdate,
   makeBatch,
@@ -29,14 +36,21 @@ import type { SQL } from "drizzle-orm";
  * self-approval rule. Adding a method here is the tests/authz/README.md checklist.
  */
 
-const { select, insert, update, batch } = vi.hoisted(() => ({
+const {
+  select,
+  insert,
+  update,
+  batch,
+  delete: del,
+} = vi.hoisted(() => ({
   select: vi.fn(),
   insert: vi.fn(),
   update: vi.fn(),
   batch: vi.fn(),
+  delete: vi.fn(),
 }));
 vi.mock("@/db/db", () => ({
-  db: { select, insert, update, batch },
+  db: { select, insert, update, batch, delete: del },
 }));
 
 beforeEach(() => {
@@ -47,6 +61,7 @@ beforeEach(() => {
   insert.mockReset();
   update.mockReset();
   batch.mockReset();
+  del.mockReset();
 });
 
 /**
@@ -522,6 +537,280 @@ describe("posts DAL — brand access is enforced for creators", () => {
       { id: "post_1", brandId: "brand_2", status: "DRAFT", content: null },
     ]);
     await expect(getDraftById(creatorCtx, "post_1")).rejects.toBeInstanceOf(
+      NotFoundError,
+    );
+  });
+});
+
+describe("schedulePost — APPROVED → SCHEDULED, materializes post_platforms (F1)", () => {
+  it("scopes the update, writes org_id on every post_platforms row, audits post.schedule", async () => {
+    makeSelectChain(select, [{ ...POST_ROW, status: "APPROVED" }]);
+    const upd = captureUpdate(update, [{ id: "post_1" }]);
+    const inserts = captureInserts(insert);
+    makeBatch(batch);
+
+    const when = new Date("2026-08-01T16:00:00.000Z");
+    const result = await schedulePost(adminCtx, {
+      postId: "post_1",
+      scheduledForUtc: when,
+      tz: "America/Los_Angeles",
+      socialAccountIds: ["acc_1", "acc_2"],
+    });
+    expect(result).toEqual({ id: "post_1", status: "SCHEDULED" });
+
+    // The status update is org-scoped, snapshots the schedule, and CASes on the
+    // READ status (APPROVED) so a raced edit→DRAFT can't be stamped SCHEDULED.
+    const wrote = renderedSql(upd.where!);
+    expect(wrote.sql).toContain("org_id");
+    expect(wrote.params).toContain("org_1");
+    expect(wrote.params).toContain("APPROVED");
+    expect(type(upd.set).status).toBe("SCHEDULED");
+    expect(type(upd.set).scheduledFor).toBe(when);
+    expect(type(upd.set).scheduledTz).toBe("America/Los_Angeles");
+
+    // One post_platforms row per account — all org_id from ctx, brand from the post.
+    const platformInsert = inserts.find((c) => Array.isArray(c.values));
+    const rows = platformInsert!.values as Record<string, unknown>[];
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.orgId).toBe("org_1");
+      expect(row.brandId).toBe("brand_1");
+      expect(row.postId).toBe("post_1");
+      expect(row.publishStatus).toBe("pending");
+    }
+    expect(rows.map((r) => r.socialAccountId)).toEqual(["acc_1", "acc_2"]);
+    const audit = inserts.find(
+      (c) => type(c.values).action === "post.schedule",
+    );
+    expect(type(audit!.values).orgId).toBe("org_1");
+  });
+
+  it("rejects scheduling a non-APPROVED post (TransitionError), no write", async () => {
+    makeSelectChain(select, [{ ...POST_ROW, status: "DRAFT" }]);
+    captureUpdate(update, [{ id: "post_1" }]);
+    makeBatch(batch);
+    await expect(
+      schedulePost(adminCtx, {
+        postId: "post_1",
+        scheduledForUtc: new Date(),
+        tz: "UTC",
+        socialAccountIds: ["acc_1"],
+      }),
+    ).rejects.toMatchObject({ code: "TRANSITION" });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("404s a cross-org / nonexistent post before any write", async () => {
+    makeSelectChain(select, []);
+    makeBatch(batch);
+    await expect(
+      schedulePost(adminCtx, {
+        postId: "post_x",
+        scheduledForUtc: new Date(),
+        tz: "UTC",
+        socialAccountIds: ["acc_1"],
+      }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("throws TransitionError when the status CAS matches 0 rows (raced edit)", async () => {
+    // Read sees APPROVED, but a concurrent edit reverted it to DRAFT before the
+    // commit → the CAS update matches 0 rows → we refuse rather than stamp
+    // SCHEDULED onto now-unapproved content.
+    makeSelectChain(select, [{ ...POST_ROW, status: "APPROVED" }]);
+    captureUpdate(update, []); // 0-row CAS
+    captureInserts(insert);
+    makeBatch(batch);
+    await expect(
+      schedulePost(adminCtx, {
+        postId: "post_1",
+        scheduledForUtc: new Date("2026-08-01T16:00:00.000Z"),
+        tz: "UTC",
+        socialAccountIds: ["acc_1"],
+      }),
+    ).rejects.toMatchObject({ code: "TRANSITION" });
+  });
+
+  it("creator on an unassigned brand is refused before any write", async () => {
+    // getPostForTransition fetches the row (org-scoped) then assertBrandAccess
+    // rejects a creator not assigned to the post's brand (404 shape, §7).
+    makeSelectChain(select, [
+      { ...POST_ROW, brandId: "brand_2", status: "APPROVED" },
+    ]);
+    captureUpdate(update, [{ id: "post_1" }]);
+    makeBatch(batch);
+    await expect(
+      schedulePost(memberCtx(), {
+        postId: "post_1",
+        scheduledForUtc: new Date(),
+        tz: "UTC",
+        socialAccountIds: ["acc_1"],
+      }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    expect(update).not.toHaveBeenCalled();
+  });
+});
+
+describe("persistZernioPostId — SCHEDULED CAS + audit (F1)", () => {
+  it("updates org-scoped + status=SCHEDULED, audits post.zernio_created", async () => {
+    const upd = captureUpdate(update, [{ id: "post_1" }]);
+    const inserts = captureInserts(insert);
+    makeBatch(batch);
+    const result = await persistZernioPostId(systemCtx(), {
+      postId: "post_1",
+      zernioPostId: "zp_1",
+    });
+    expect(result).toEqual({ applied: true });
+    const wrote = renderedSql(upd.where!);
+    expect(wrote.sql).toContain("org_id");
+    // Compare-and-swap: only a still-SCHEDULED post gets the id.
+    expect(wrote.params).toContain("SCHEDULED");
+    expect(type(upd.set).zernioPostId).toBe("zp_1");
+    expect(
+      inserts.some((c) => type(c.values).action === "post.zernio_created"),
+    ).toBe(true);
+  });
+
+  it("returns applied:false (no throw) when the CAS matches 0 rows", async () => {
+    captureUpdate(update, []); // raced out of SCHEDULED
+    captureInserts(insert);
+    makeBatch(batch);
+    const result = await persistZernioPostId(systemCtx(), {
+      postId: "post_1",
+      zernioPostId: "zp_1",
+    });
+    expect(result).toEqual({ applied: false });
+  });
+});
+
+describe("revertSchedule — SCHEDULED → APPROVED, clears schedule + platforms (F1)", () => {
+  it("clears the schedule columns, deletes post_platforms (org-scoped), audits", async () => {
+    makeSelectChain(select, [{ ...POST_ROW, status: "SCHEDULED" }]);
+    const upd = captureUpdate(update, [{ id: "post_1" }]);
+    const delCall = captureDelete(del);
+    const inserts = captureInserts(insert);
+    makeBatch(batch);
+
+    const result = await revertSchedule(systemCtx(), {
+      postId: "post_1",
+      auditAction: "post.unschedule",
+    });
+    expect(result).toEqual({ id: "post_1", status: "APPROVED" });
+    expect(type(upd.set).status).toBe("APPROVED");
+    expect(type(upd.set).scheduledFor).toBe(null);
+    expect(type(upd.set).zernioPostId).toBe(null);
+    // The post_platforms delete is org-scoped (tenancy on the delete, §6).
+    const delWhere = renderedSql(delCall.where!);
+    expect(delWhere.sql).toContain("org_id");
+    expect(delWhere.params).toContain("org_1");
+    expect(
+      inserts.some((c) => type(c.values).action === "post.unschedule"),
+    ).toBe(true);
+  });
+
+  it("404s when the CAS finds no SCHEDULED row (already reverted)", async () => {
+    makeSelectChain(select, [{ ...POST_ROW, status: "SCHEDULED" }]);
+    captureUpdate(update, []); // 0-row CAS
+    captureDelete(del);
+    captureInserts(insert);
+    makeBatch(batch);
+    await expect(
+      revertSchedule(systemCtx(), { postId: "post_1" }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+  });
+
+  it("guards the CAS on expectedZernioPostId (unschedule generation guard, M1)", async () => {
+    makeSelectChain(select, [{ ...POST_ROW, status: "SCHEDULED" }]);
+    const upd = captureUpdate(update, [{ id: "post_1" }]);
+    captureDelete(del);
+    captureInserts(insert);
+    makeBatch(batch);
+    await revertSchedule(systemCtx(), {
+      postId: "post_1",
+      auditAction: "post.unschedule",
+      expectedZernioPostId: "zp_1",
+    });
+    // The update only matches when the post STILL points at the deleted id — a
+    // redelivery racing a reschedule (new id) can't clear the newer live post.
+    const wrote = renderedSql(upd.where!);
+    expect(wrote.params).toContain("zp_1");
+  });
+
+  it("rejects reverting a non-SCHEDULED post (TransitionError)", async () => {
+    makeSelectChain(select, [{ ...POST_ROW, status: "APPROVED" }]);
+    captureUpdate(update, [{ id: "post_1" }]);
+    captureDelete(del);
+    makeBatch(batch);
+    await expect(
+      revertSchedule(systemCtx(), { postId: "post_1" }),
+    ).rejects.toMatchObject({ code: "TRANSITION" });
+    expect(update).not.toHaveBeenCalled();
+  });
+});
+
+describe("listPostsForBrand — org + brand scoped reader (F1)", () => {
+  it("filters on org_id + brand_id and by the requested status set", async () => {
+    const chain = makeSelectChain(select, []);
+    await listPostsForBrand(adminCtx, "brand_1", {
+      statuses: ["APPROVED", "SCHEDULED"],
+    });
+    const { sql, params } = renderedWhere(chain);
+    expect(sql).toContain("org_id");
+    expect(params).toContain("org_1");
+    expect(params).toContain("brand_1");
+    // The status set is applied as an inArray predicate.
+    expect(params).toContain("APPROVED");
+    expect(params).toContain("SCHEDULED");
+  });
+
+  it("excludes ARCHIVED when no status filter is given", async () => {
+    const chain = makeSelectChain(select, []);
+    await listPostsForBrand(adminCtx, "brand_1");
+    const { sql } = renderedWhere(chain);
+    expect(sql).toContain("<> 'ARCHIVED'");
+  });
+
+  it("refuses a creator on an unassigned brand (assertBrandAccess → 404)", async () => {
+    await expect(
+      listPostsForBrand(memberCtx(), "brand_2"),
+    ).rejects.toBeInstanceOf(NotFoundError);
+  });
+});
+
+describe("listPostPlatformTargets — org-scoped join for the publish job (F1)", () => {
+  it("scopes on org_id and joins social_accounts org-scoped", async () => {
+    const chain = makeSelectChain(select, []);
+    await listPostPlatformTargets(systemCtx(), "post_1");
+    const { sql, params } = renderedWhere(chain);
+    expect(sql).toContain("org_id");
+    expect(params).toContain("org_1");
+    // The account join itself is org-scoped (tenancy on the join, not just outer).
+    const joinCond = renderedSql(chain.innerJoin.mock.calls[0]![1] as SQL);
+    expect(joinCond.sql).toContain("org_id");
+    expect(joinCond.params).toContain("org_1");
+  });
+});
+
+describe("getPostForSchedule — scoped fetch (F1)", () => {
+  it("filters on org_id + post id and 404s a cross-org post", async () => {
+    const chain = makeSelectChain(select, [
+      {
+        ...POST_ROW,
+        status: "APPROVED",
+        scheduledFor: null,
+        scheduledTz: null,
+        zernioPostId: null,
+        content: null,
+      },
+    ]);
+    await getPostForSchedule(adminCtx, "post_1");
+    const { sql, params } = renderedWhere(chain);
+    expect(sql).toContain("org_id");
+    expect(params).toContain("org_1");
+
+    makeSelectChain(select, []);
+    await expect(getPostForSchedule(adminCtx, "post_x")).rejects.toBeInstanceOf(
       NotFoundError,
     );
   });

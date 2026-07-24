@@ -6,6 +6,11 @@ export {
   listAccounts,
   getAccountsHealth,
   disconnectAccount,
+  createPost,
+  deletePost,
+  type CreatePostInput,
+  type ZernioMediaItem,
+  type ZernioPlatformEntry,
 } from "./client";
 export { ZernioError } from "./errors";
 export {

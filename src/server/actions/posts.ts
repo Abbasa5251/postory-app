@@ -1,26 +1,37 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { PLATFORM_CONFIG } from "@/lib/platforms/config";
+import { wallTimeToUtc } from "@/lib/timezones";
 import {
   approvePostSchema,
   requestChangesSchema,
   saveDraftSchema,
+  schedulePostSchema,
   submitPostSchema,
+  unschedulePostSchema,
 } from "@/lib/validation/posts";
+import { listSocialAccounts } from "@/server/dal/accounts";
 import { getBrandById } from "@/server/dal/brands";
 import {
   approvePost as approvePostDal,
   createDraft,
   getDraftById,
+  getPostForSchedule,
   requestChanges as requestChangesDal,
+  revertSchedule as revertScheduleDal,
+  schedulePost as schedulePostDal,
   submitPost as submitPostDal,
   updateDraft,
 } from "@/server/dal/posts";
 import type { MemberCtx } from "@/server/dal/types";
+import { SchedulingError } from "@/server/domain/errors";
 import { inngest } from "@/server/jobs/client";
 import {
   clientReviewEnteredEvent,
   postNotificationEvent,
+  postScheduleRequestedEvent,
+  postUnscheduleRequestedEvent,
 } from "@/server/jobs/events";
 import { log } from "@/server/services/observability";
 import { revalidatePostSurfaces } from "./revalidate";
@@ -194,5 +205,138 @@ export const requestChanges = withAction(
     revalidatePostSurfaces(post.brandId);
     await notifyTransition(ctx, "changes_requested", post, data.note);
     return { id: result.id, status: result.status };
+  },
+);
+
+/**
+ * Schedule an APPROVED post (F1): APPROVED → SCHEDULED. `post:schedule` gates it
+ * (owner/admin/approver). The action resolves the wall-clock date/time against
+ * the BRAND's timezone (never a client tz, §7), resolves the target platforms'
+ * connected accounts (rejecting any target with no account), then commits the
+ * transition + materializes post_platforms in the DAL. The Zernio post is
+ * created off the request path by the schedule job (ADR-001/ADR-003).
+ */
+export const schedulePost = withAction(
+  schedulePostSchema,
+  "post:schedule",
+  async (data, ctx) => {
+    // §7 step 4 — scoped fetch (cross-org / unassigned 404s here). Yields the
+    // brand + the content targets to resolve accounts for.
+    const post = await getPostForSchedule(ctx, data.postId);
+    const targets = post.content?.targets ?? [];
+    if (targets.length === 0) {
+      throw new SchedulingError(
+        "This post has no target platforms to schedule.",
+      );
+    }
+
+    const brand = await getBrandById(ctx, post.brandId);
+    // The scheduled time is always read in the brand's timezone → UTC (§9).
+    const scheduledForUtc = wallTimeToUtc(data.date, data.time, brand.timezone);
+    if (scheduledForUtc.getTime() <= Date.now()) {
+      throw new SchedulingError("Pick a time in the future.");
+    }
+
+    // Resolve the "accounts array": ONE connected account per target platform —
+    // the first, matching how the composer/preview attributes a platform to a
+    // single account (a brand may hold several accounts of one platform under
+    // ADR-009; a per-account picker is future work, so we don't silently
+    // fan out to all of them + bill each). A target platform with no connected
+    // account can't be scheduled — surface it rather than dropping the platform.
+    const accounts = await listSocialAccounts(ctx, post.brandId);
+    const connected = accounts.filter((a) => a.status === "connected");
+    const socialAccountIds: string[] = [];
+    for (const platform of targets) {
+      const account = connected.find((a) => a.platform === platform);
+      if (!account) {
+        throw new SchedulingError(
+          `Connect a ${PLATFORM_CONFIG[platform].label} account before scheduling.`,
+        );
+      }
+      socialAccountIds.push(account.id);
+    }
+
+    const result = await schedulePostDal(ctx, {
+      postId: data.postId,
+      scheduledForUtc,
+      tz: brand.timezone,
+      socialAccountIds,
+    });
+
+    revalidatePostSurfaces(post.brandId);
+    // Create the Zernio post off the request path (ADR-003). Best-effort enqueue:
+    // a failed send never rolls back the committed SCHEDULED transition — the
+    // reconciliation sweep (F4) is the backstop for a post that never reached
+    // Zernio. Idempotent on the post id (Inngest 24h window).
+    try {
+      await inngest.send(
+        postScheduleRequestedEvent.create(
+          { orgId: ctx.orgId, brandId: post.brandId, postId: post.id },
+          // Unique per schedule GENERATION (post + this scheduled instant), not
+          // just per post: Inngest dedupes an event id for 24h, so a
+          // schedule→unschedule→reschedule cycle within a day must not collide
+          // with the first schedule's id (that would silently drop the job and
+          // strand the post as SCHEDULED with no Zernio post — §8).
+          { id: `post:schedule:${post.id}:${scheduledForUtc.getTime()}` },
+        ),
+      );
+    } catch (error) {
+      log.error("failed to enqueue schedule job", {
+        event: "post.schedule.enqueue_failed",
+        postId: post.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return { id: result.id, status: result.status };
+  },
+);
+
+/**
+ * Unschedule a SCHEDULED post (F1): SCHEDULED → APPROVED. `post:schedule` covers
+ * unschedule (permissions.ts §7). The action does NOT flip the DB itself — it
+ * enqueues a job that deletes the Zernio post FIRST and only then reverts to
+ * APPROVED, so a failed delete can't leave a post APPROVED yet still live in
+ * Zernio (see the unschedule job). Requires a SCHEDULED post with a Zernio id.
+ */
+export const unschedulePost = withAction(
+  unschedulePostSchema,
+  "post:schedule",
+  async (data, ctx) => {
+    const post = await getPostForSchedule(ctx, data.postId);
+    if (post.status !== "SCHEDULED") {
+      throw new SchedulingError("This post isn't scheduled.");
+    }
+
+    if (!post.zernioPostId) {
+      // SCHEDULED but never reached Zernio (the create job is still pending, or
+      // its enqueue failed) — there's no Zernio post to delete, so revert
+      // locally right here (no network call → no async job). This is the escape
+      // hatch out of a stranded-SCHEDULED post until F4's reconciliation lands.
+      // The create job re-checks status===SCHEDULED before creating, so if it
+      // runs after this revert it simply skips (no orphaned Zernio post).
+      const result = await revertScheduleDal(ctx, {
+        postId: post.id,
+        auditAction: "post.unschedule",
+      });
+      revalidatePostSurfaces(post.brandId);
+      return { id: result.id, status: result.status };
+    }
+
+    // Has a Zernio post → delete it FIRST off the request path, then revert
+    // (the job enforces that ordering so a failed delete can't leave the post
+    // APPROVED while still live in Zernio).
+    await inngest.send(
+      postUnscheduleRequestedEvent.create(
+        {
+          orgId: ctx.orgId,
+          brandId: post.brandId,
+          postId: post.id,
+          zernioPostId: post.zernioPostId,
+        },
+        { id: `post:unschedule:${post.id}:${post.zernioPostId}` },
+      ),
+    );
+    revalidatePostSurfaces(post.brandId);
+    return { id: post.id, status: post.status };
   },
 );

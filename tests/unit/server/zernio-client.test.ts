@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  createPost,
   createProfile,
+  deletePost,
   disconnectAccount,
   getConnectUrl,
   listAccounts,
@@ -143,6 +145,77 @@ describe("error mapping", () => {
     await expect(listAccounts("zp_1")).rejects.toMatchObject({
       code: "NETWORK",
     });
+  });
+});
+
+describe("createPost (F1)", () => {
+  const input = {
+    content: "hi",
+    platforms: [
+      { platform: "instagram", accountId: "z_ig", customContent: "hi" },
+    ],
+    scheduledFor: "2026-08-01T16:00:00.000Z",
+    timezone: "America/Los_Angeles",
+  };
+
+  it("POSTs /posts with the x-request-id header; returns post._id", async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ post: { _id: "zp_1" } }));
+    const result = await createPost(input, "post_1");
+    expect(result).toEqual({ zernioPostId: "zp_1" });
+    const { url, init } = lastCall();
+    expect(url).toBe("https://zernio.com/api/v1/posts");
+    expect(init.method).toBe("POST");
+    const headers = init.headers as Record<string, string>;
+    expect(headers["x-request-id"]).toBe("post_1");
+  });
+
+  it("adopts existingPost on an x-request-id retry (HTTP 200)", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ existingPost: { _id: "zp_1" } }),
+    );
+    expect(await createPost(input, "post_1")).toEqual({ zernioPostId: "zp_1" });
+  });
+
+  it("treats a 409 content-dedup as idempotent success (details.existingPostId)", async () => {
+    // Zernio's 24h content-hash dedup — the original post already exists, so
+    // creating again must NOT fail (which would strand our post).
+    fetchMock.mockResolvedValue(
+      jsonResponse(
+        { error: "dupe", details: { existingPostId: "zp_orig" } },
+        409,
+      ),
+    );
+    expect(await createPost(input, "post_1")).toEqual({
+      zernioPostId: "zp_orig",
+    });
+  });
+
+  it("rethrows a 409 with no existingPostId, and other non-2xx errors", async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ error: "dupe" }, 409));
+    await expect(createPost(input, "post_1")).rejects.toMatchObject({
+      code: "HTTP_ERROR",
+      status: 409,
+    });
+    fetchMock.mockResolvedValue(jsonResponse({ error: "boom" }, 500));
+    await expect(createPost(input, "post_1")).rejects.toMatchObject({
+      status: 500,
+    });
+  });
+});
+
+describe("deletePost (F1)", () => {
+  it("DELETEs /posts/{id} and swallows a 404", async () => {
+    fetchMock.mockResolvedValue(jsonResponse({}, 200));
+    await deletePost("zp_1");
+    const { url, init } = lastCall();
+    expect(url).toBe("https://zernio.com/api/v1/posts/zp_1");
+    expect(init.method).toBe("DELETE");
+
+    fetchMock.mockResolvedValue(jsonResponse({}, 404));
+    await expect(deletePost("zp_1")).resolves.toBeUndefined();
+
+    fetchMock.mockResolvedValue(jsonResponse({}, 500));
+    await expect(deletePost("zp_1")).rejects.toBeInstanceOf(ZernioError);
   });
 });
 

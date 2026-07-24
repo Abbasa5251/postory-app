@@ -112,3 +112,18 @@ export class MediaRejectedError extends DomainError {
     this.name = "MediaRejectedError";
   }
 }
+
+/**
+ * A scheduling precondition failed (F1): a target platform has no connected
+ * account to publish through, or the requested time is in the past. Safe to
+ * reveal (the caller's own input) so it carries a helpful message. `withAction`
+ * maps the SCHEDULING code without reporting to Sentry (an expected failure).
+ */
+export class SchedulingError extends DomainError {
+  readonly code = "SCHEDULING";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "SchedulingError";
+  }
+}

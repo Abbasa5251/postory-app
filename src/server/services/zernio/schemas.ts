@@ -106,6 +106,46 @@ export type AccountStatus = "connected" | "needs_reauth";
  * "connected" surfaces later as a publish failure, whereas a false
  * "needs_reauth" would nag the user to reconnect a working account).
  */
+/**
+ * POST /v1/posts response (F1), CONFIRMED against the OpenAPI spec: a success
+ * returns `{ message, post: Post }`; an `x-request-id` retry within the ~5-min
+ * idempotency window returns HTTP 200 with the original under `existingPost`
+ * instead — so we accept EITHER key. `Post._id` is the id we persist as
+ * `posts.zernio_post_id`; `platforms[]` carries the per-platform breakdown
+ * (kept lenient — F3 webhooks are the authoritative per-platform status source).
+ */
+const zernioPostSchema = z
+  .object({
+    _id: z.string().min(1),
+    status: z.string().optional(),
+    platforms: z
+      .array(z.object({ platform: z.string().optional() }).passthrough())
+      .optional(),
+  })
+  .passthrough();
+
+export const postCreateResponseSchema = z
+  .object({
+    post: zernioPostSchema.optional(),
+    existingPost: zernioPostSchema.optional(),
+  })
+  .passthrough();
+
+export type ZernioPostRaw = z.infer<typeof zernioPostSchema>;
+
+/** The created (or idempotently-returned) Zernio post, whichever key carried it. */
+export function normalizePostCreate(
+  raw: z.infer<typeof postCreateResponseSchema>,
+): { zernioPostId: string } {
+  const post = raw.post ?? raw.existingPost;
+  if (!post) {
+    // Neither key present → the response shape we rely on is gone; fail loudly
+    // (the client maps this to a BAD_RESPONSE ZernioError).
+    throw new Error("Zernio create-post response had no post.");
+  }
+  return { zernioPostId: post._id };
+}
+
 export function healthToStatus(entry: AccountHealthEntry): AccountStatus {
   // `needsReconnect` is Zernio's definitive re-auth signal — trust it first.
   if (entry.needsReconnect === true) return "needs_reauth";
