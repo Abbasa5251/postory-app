@@ -47,6 +47,26 @@ export const postNotificationEvent = eventType("post/notification.requested", {
 });
 
 /**
+ * Post entered CLIENT_REVIEW (E4, §5). Emitted best-effort by the approve action
+ * when internal approval routes a post to the client (brand.requiresClientApproval)
+ * and by the agency "resend link" action. The job issues/refreshes the post's
+ * portal token and emails the brand's client contact the magic link — token
+ * minting + email are DB/network side-effects that must run off the request path
+ * (§16 / ADR-003), and the raw token is minted INSIDE the job so it never lands
+ * in an event payload or Inngest log. Fields are server-derived/trusted.
+ */
+export const clientReviewEnteredEvent = eventType(
+  "portal/client_review.entered",
+  {
+    schema: z.object({
+      orgId: z.string(),
+      brandId: z.string(),
+      postId: z.string(),
+    }),
+  },
+);
+
+/**
  * Already-normalized brand voice (B2) shared by the copy + adapt events — a
  * transform-free mirror of VoiceProfile so the Inngest schema (no transforms
  * allowed) accepts it. The action validates the stored jsonb before sending.

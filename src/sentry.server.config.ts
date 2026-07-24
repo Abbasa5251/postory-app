@@ -1,6 +1,7 @@
 import * as Sentry from "@sentry/nextjs";
 import { env } from "@/lib/env/server";
 import { shouldEnforceProductionEnv } from "@/lib/env/runtime";
+import { scrubSentryEvent } from "@/lib/observability/scrub";
 
 // A6 — Node server runtime. Errors-only launch posture: no performance tracing
 // (tracesSampleRate 0), no Session Replay, no PII (§7/§9). Loaded from
@@ -12,6 +13,8 @@ Sentry.init({
   enabled: Boolean(dsn),
   tracesSampleRate: 0,
   sendDefaultPii: false,
+  // E4/§7: never let a portal magic-link token (it rides the URL path) reach Sentry.
+  beforeSend: (event) => scrubSentryEvent(event),
 });
 
 if (!dsn && shouldEnforceProductionEnv()) {

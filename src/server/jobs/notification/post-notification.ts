@@ -1,6 +1,6 @@
 import "server-only";
 import { toPlainText } from "@/lib/mentions";
-import type { PostContent } from "@/lib/validation/posts";
+import { firstCaption } from "@/lib/validation/posts";
 import { env } from "@/lib/env/server";
 import { getSystemCtx } from "@/server/auth/context";
 import { listBrandMemberIds } from "@/server/dal/brand-members";
@@ -24,13 +24,6 @@ import { inngest } from "../client";
 import { postNotificationEvent } from "../events";
 
 const JOB_NAME = "post/notification.requested";
-
-/** First target's caption — the email's quoted excerpt. */
-function firstCaption(content: PostContent | null): string {
-  if (!content) return "";
-  const platform = content.targets[0];
-  return platform ? (content.variants[platform]?.caption ?? "") : "";
-}
 
 /**
  * Post notification fan-out (E3). Turns a `post/notification.requested` event
@@ -62,11 +55,16 @@ export const postNotificationJob = inngest.createFunction(
         getDraftById(ctx, data.postId),
       ]);
 
-      // Actor display name (the person who triggered the event).
+      // Actor display name (who triggered the event). A null actor on an
+      // approve / changes decision is the external client (E4 — the client
+      // portal makes those transitions with no member); internal transitions
+      // always carry a member, so "A teammate" stays the generic fallback.
       const actorName = data.actorMemberId
         ? ((await getMembersByIds(ctx, [data.actorMemberId]))[0]?.name ??
           "A teammate")
-        : "A teammate";
+        : data.kind === "approved" || data.kind === "changes_requested"
+          ? "The client"
+          : "A teammate";
 
       // Recipients by kind, with the actor removed.
       let recipients: NotifyRecipient[];

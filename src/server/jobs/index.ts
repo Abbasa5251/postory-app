@@ -3,6 +3,7 @@ import { adaptCopyJob } from "./generation/copy.adapt.requested";
 import { generateCopyJob } from "./generation/copy.requested";
 import { generateImageJob } from "./generation/image.requested";
 import { orphanMediaCleanupJob } from "./media/orphan.cleanup";
+import { clientReviewJob } from "./notification/client-review";
 import { postNotificationJob } from "./notification/post-notification";
 import { healthPing } from "./system/health.ping";
 
@@ -21,4 +22,5 @@ export const functions = [
   generateImageJob,
   orphanMediaCleanupJob,
   postNotificationJob,
+  clientReviewJob,
 ];
