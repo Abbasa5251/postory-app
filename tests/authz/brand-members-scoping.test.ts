@@ -93,17 +93,20 @@ describe("listBrandMembersForBrands — org + brand scoped (E3 @mention picker)"
     expect(select).not.toHaveBeenCalled();
   });
 
-  it("a creator is narrowed to assigned brands (brandScope defense-in-depth)", async () => {
+  it("a creator is narrowed to their assigned brands (brandScope defense-in-depth)", async () => {
     const chain = makeSelectChain(select, []);
+    // Request an accessible (b1) AND an inaccessible (b2) brand — the creator's
+    // brandScope must still pin the query to b1 regardless of what's requested.
     await listBrandMembersForBrands(
       memberCtx({ role: "creator", brandIds: ["b1"] }),
-      ["b1"],
+      ["b1", "b2"],
     );
-    // orgScope + the requested inArray + the creator's brandScope inArray.
     const query = renderedWhere(chain);
-    expect(query.sql).toContain('"brand_members"."org_id"');
-    expect(query.params).toContain("org_1");
-    expect(query.params).toContain("b1");
+    expect(query.sql).toContain('"brand_members"."org_id" = $1');
+    // orgScope ($1) + the requested inArray ($2,$3 = b1,b2) + the creator's
+    // brandScope inArray ($4 = b1). Remove brandScope and the trailing "b1"
+    // disappears (params become ["org_1","b1","b2"]) → this assertion fails.
+    expect(query.params).toEqual(["org_1", "b1", "b2", "b1"]);
   });
 });
 
