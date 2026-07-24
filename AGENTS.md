@@ -79,6 +79,7 @@ Your training data is stale for every library above. Assume it. The procedure fo
   - **`Select.Value` renders the RAW selected value, not the chosen item's text** (Radix rendered the item's children). So a `<SelectValue />` on a Select whose option `value` differs from its visible label (a brand/entity **id**, an enum slug like `image`) shows the id/slug in the collapsed trigger. Fix: pass a **function child** `<SelectValue>{(value) => labelFor(value)}</SelectValue>` (map value→label yourself), or give `Select.Root` an `items` map. The dropdown items look correct either way — only the trigger is wrong — so this bug hides until you actually select a non-default option. Reference: `src/components/features/approvals/approvals-filters.tsx`.
   - **`Select.Root` `onValueChange` yields `string | null`** (null when cleared) — coerce/guard the null before running it through a nuqs parser or `parse()`.
   - Composition uses the `render` prop (e.g. `<SidebarMenuButton render={<Link/>}/>`), not `asChild`; `Dialog` is dismissible on outside-press/Esc by default (unlike `AlertDialog`).
+- **Playwright (`@playwright/test` 1.x) e2e:** the runner process does NOT load `.env` (only the `webServer` command does) and must not import `src/server/**` — seed via a direct `pg` client reading `DATABASE_URL` through `dotenv` (see §11 "Browser tests"). The `webServer` builds+starts the **production** app; reuse a dev server only with `PW_REUSE_SERVER=1`. **Gotcha (verified E4):** a Server Action that calls `revalidatePath` also refreshes the CURRENT route — so a portal/session-less page that 404s once its underlying row leaves the queried state (e.g. a post leaving `CLIENT_REVIEW`) will blow away the client's just-rendered confirmation on that refresh. Don't revalidate the current route from an action whose own mutation makes that route 404; let dynamic pages (`getAuthCtx`) refetch on their own navigation.
 
 ---
 
@@ -321,6 +322,17 @@ any → ARCHIVED
 | k6 | publish + generation paths | Pre-GA and before scaling changes |
 
 Webhook processors are tested with recorded fixture payloads (valid, invalid-signature, replayed, out-of-order).
+
+### Browser tests (Playwright) — expected per user-facing feature
+
+Every PR that adds or changes a **user-facing flow** adds or extends a real-browser Playwright spec in `tests/e2e/` (a `*.spec.ts`, kept out of the vitest globs). Unit + authz tests prove the server contract; the e2e spec proves the actual page works end-to-end against a real build + DB. It is not a substitute for the authz suite, and it is **not a PR merge gate** (e2e runs nightly + pre-release — see §14), but a feature without one is incomplete.
+
+- **Harness:** `playwright.config.ts` runs Chromium against the production build (`webServer` = `npm run build && npm run start` on `:3000`). Reusing a running `npm run dev` is **opt-in** via `PW_REUSE_SERVER=1` (never default — a dev server would silently replace the prod artifact the suite claims to test). Do not change `reuseExistingServer` in the config.
+- **Local run:** `npm run stack:up && npm run db:migrate`, then `npm run test:e2e` (add a spec path to scope it). The DB must be up.
+- **Seeding:** the Playwright runner process does **not** load `.env` (only the `webServer` command does) and must not import `src/server/**` (it isn't the app). Seed test data with a **direct `pg` client over the Postgres wire** in `tests/e2e/helpers/` (the app reaches the same DB through the neon-http proxy), reading `DATABASE_URL` via `dotenv` with the docker-compose local URL as fallback. Because every domain table's `org_id` is `ON DELETE cascade`, teardown is a single `delete from organization`. Reference: `tests/e2e/helpers/portal-seed.ts`.
+- **Skip, don't fail, when the DB is unreachable:** probe the connection in `beforeAll` and `test.skip(...)` so `test:e2e` stays green in environments without the stack.
+- **Token/session-less surfaces (client portal) are the easiest to e2e** — no login, just seed a token row (store the **hash** of a known raw token, matching `src/server/services/portal-token.ts`) and drive `/portal/approve/<rawToken>`.
+- Assert the real outcome, not just the UI: read the row back (e.g. the post's status transitioned) in addition to asserting the rendered confirmation.
 
 ---
 
