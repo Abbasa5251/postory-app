@@ -62,11 +62,16 @@ export const postNotificationJob = inngest.createFunction(
         getDraftById(ctx, data.postId),
       ]);
 
-      // Actor display name (the person who triggered the event).
+      // Actor display name (who triggered the event). A null actor on an
+      // approve / changes decision is the external client (E4 — the client
+      // portal makes those transitions with no member); internal transitions
+      // always carry a member, so "A teammate" stays the generic fallback.
       const actorName = data.actorMemberId
         ? ((await getMembersByIds(ctx, [data.actorMemberId]))[0]?.name ??
           "A teammate")
-        : "A teammate";
+        : data.kind === "approved" || data.kind === "changes_requested"
+          ? "The client"
+          : "A teammate";
 
       // Recipients by kind, with the actor removed.
       let recipients: NotifyRecipient[];

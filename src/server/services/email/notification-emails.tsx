@@ -67,6 +67,12 @@ function NotificationEmail(props: {
   quote?: string | null;
   ctaLabel: string;
   ctaUrl: string;
+  /**
+   * Footer line. Defaults to the member-oriented note; the client-portal email
+   * (E4) overrides it — its recipient is an external client, not a workspace
+   * member.
+   */
+  footer?: string;
 }) {
   return (
     <Html>
@@ -84,8 +90,8 @@ function NotificationEmail(props: {
           </Section>
           <Hr />
           <Text style={styles.footer}>
-            You’re receiving this because you’re a member of a {APP_NAME}{" "}
-            workspace.
+            {props.footer ??
+              `You’re receiving this because you’re a member of a ${APP_NAME} workspace.`}
           </Text>
         </Container>
       </Body>
@@ -159,6 +165,34 @@ export async function sendPostChangesRequestedEmail(input: {
       quote={excerpt(input.note)}
       ctaLabel="Open post"
       ctaUrl={input.url}
+    />,
+  );
+}
+
+/**
+ * Client approval-request email (E4) — the magic-link email an external client
+ * receives when a post enters CLIENT_REVIEW (or the agency resends the link).
+ * Client-facing (not a workspace member), so its footer differs; the CTA opens
+ * the tokenized portal page. Sent only from the client-review Inngest job.
+ */
+export async function sendClientApprovalRequestEmail(input: {
+  to: string;
+  brandName: string;
+  orgName: string;
+  captionExcerpt: string;
+  url: string;
+}) {
+  await send(
+    input.to,
+    `A post is ready for your review — ${input.brandName}`,
+    <NotificationEmail
+      preview={`${input.orgName} shared a ${input.brandName} post for your approval`}
+      heading="A post is ready for your review"
+      intro={`${input.orgName} has a ${input.brandName} post waiting for your approval. Review it and approve or request changes — no account needed.`}
+      quote={input.captionExcerpt ? excerpt(input.captionExcerpt) : null}
+      ctaLabel="Review post"
+      ctaUrl={input.url}
+      footer={`You’re receiving this because ${input.orgName} shared a post for your approval. This link is private — don’t forward it.`}
     />,
   );
 }

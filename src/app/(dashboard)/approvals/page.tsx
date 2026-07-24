@@ -17,6 +17,10 @@ import {
 import { listBrands } from "@/server/dal/brands";
 import { listCommentsForPosts, type CommentView } from "@/server/dal/comments";
 import { getMediaByIds } from "@/server/dal/media";
+import {
+  getClientLinkStatus,
+  type ClientLinkStatus,
+} from "@/server/dal/portal";
 import { listPostsForReview, type ReviewPost } from "@/server/dal/posts";
 import { toMediaAssetView } from "@/server/media-views";
 
@@ -129,6 +133,21 @@ export default async function ApprovalsPage({
     (membersByBrand[row.brandId] ??= []).push({ id: row.id, name: row.name });
   }
 
+  // E4: for posts waiting on the client, resolve whether a live magic link
+  // exists (+ its expiry) so the reviewer can resend/revoke it. Only
+  // CLIENT_REVIEW posts have one — skip the rest.
+  const clientLinks: Record<string, ClientLinkStatus | undefined> = {};
+  await Promise.all(
+    posts
+      .filter((p) => p.status === "CLIENT_REVIEW")
+      .map(async (p) => {
+        clientLinks[p.id] = await getClientLinkStatus(ctx, {
+          brandId: p.brandId,
+          postId: p.id,
+        });
+      }),
+  );
+
   const count = posts.length;
   return (
     <div className="flex flex-col gap-6">
@@ -170,6 +189,7 @@ export default async function ApprovalsPage({
           identities={identities}
           commentsByPost={commentsByPost}
           membersByBrand={membersByBrand}
+          clientLinks={clientLinks}
           canComment={can(ctx, "post:create")}
           // Always true past the page gate above; the mutating actions
           // (approvePost/requestChanges) still re-enforce post:approve server-side.

@@ -38,6 +38,9 @@ vi.mock("@/server/dal/accounts", () => ({
   listSocialAccountsForBrands: vi.fn(async () => []),
 }));
 vi.mock("@/server/dal/media", () => ({ getMediaByIds: vi.fn(async () => []) }));
+vi.mock("@/server/dal/portal", () => ({
+  getClientLinkStatus: vi.fn(async () => ({ active: false, expiresAt: null })),
+}));
 vi.mock("@/server/dal/comments", () => ({
   listCommentsForPosts: vi.fn(async () => new Map()),
 }));

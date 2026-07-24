@@ -18,7 +18,10 @@ import {
 } from "@/server/dal/posts";
 import type { MemberCtx } from "@/server/dal/types";
 import { inngest } from "@/server/jobs/client";
-import { postNotificationEvent } from "@/server/jobs/events";
+import {
+  clientReviewEnteredEvent,
+  postNotificationEvent,
+} from "@/server/jobs/events";
 import { log } from "@/server/services/observability";
 import { revalidatePostSurfaces } from "./revalidate";
 import { withAction } from "./with-action";
@@ -62,6 +65,36 @@ async function notifyTransition(
     log.error("failed to enqueue post notification", {
       event: "post.notification.enqueue_failed",
       kind,
+      postId: post.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
+ * Fire the CLIENT_REVIEW-entry side-effect (E4, §5) off the request path: when
+ * internal approval routes a post to the client (brand.requiresClientApproval),
+ * a job issues/refreshes the portal token and emails the client the magic link.
+ * Best-effort (a failed enqueue is logged, never fails the committed approval).
+ * Idempotent on (post, version): a genuine re-approval targets a new version →
+ * a new link + email; an accidental double-fire of the same approval is deduped.
+ */
+async function notifyClientReviewEntered(
+  ctx: MemberCtx,
+  post: { id: string; brandId: string; currentVersionId: string | null },
+): Promise<void> {
+  try {
+    await inngest.send(
+      clientReviewEnteredEvent.create(
+        { orgId: ctx.orgId, brandId: post.brandId, postId: post.id },
+        {
+          id: `portal:client_review:${post.id}:${post.currentVersionId ?? "none"}`,
+        },
+      ),
+    );
+  } catch (error) {
+    log.error("failed to enqueue client-review entry", {
+      event: "portal.client_review.enqueue_failed",
       postId: post.id,
       error: error instanceof Error ? error.message : String(error),
     });
@@ -133,7 +166,14 @@ export const approvePost = withAction(
       note: data.note,
     });
     revalidatePostSurfaces(post.brandId);
-    await notifyTransition(ctx, "approved", post, data.note);
+    // Approved → the post's author is notified; approved-to-client (CLIENT_REVIEW)
+    // → the client is emailed a magic link instead (E4). The internal "approved"
+    // email would misfire for a client-review routing, so branch on the result.
+    if (result.status === "CLIENT_REVIEW") {
+      await notifyClientReviewEntered(ctx, post);
+    } else {
+      await notifyTransition(ctx, "approved", post, data.note);
+    }
     return { id: result.id, status: result.status };
   },
 );

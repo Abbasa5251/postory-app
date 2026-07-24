@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { defaultStatements } from "better-auth/plugins/organization/access";
 import { ROLE_LABELS, type Role } from "@/lib/auth/roles";
+import { authorize } from "@/server/auth/authorize";
 import { roles } from "@/server/auth/permissions";
+import type { PortalCtx } from "@/server/dal/types";
 
 /**
  * A8 — the exhaustive §7 role×permission matrix (release-blocking, ADR-002
@@ -15,8 +17,10 @@ import { roles } from "@/server/auth/permissions";
  * statements; they live in src/server/domain/ + the DAL and are covered by
  * dal-scoping.test.ts (and their feature PRs). See tests/authz/README.md.
  *
- * Deferred (tracked as it.todo below, not silently dropped):
- *   - portal-token column (§7) — PortalCtx / dal/portal.ts land in Epic E.
+ * Portal tokens (§7) use a capability-scoped PortalCtx, NOT this role AC system
+ * — see the "portal-token capabilities" block below + the behavioral tenancy
+ * proof in tests/authz/portal-dal.test.ts and the capability gate in
+ * tests/unit/server/with-portal-action.test.ts. The 'report' capability is G4.
  */
 
 // authorize()'s request type (RoleAuthorizeRequest over the app statement).
@@ -132,15 +136,38 @@ describe("§7 org administration — owner/admin only", () => {
   });
 });
 
-// ── §7 portal-token column — deferred to Epic E ────────────────────────────
-// Portal tokens never produce an AuthCtx (they get PortalCtx in dal/portal.ts).
-// These land with Epic E; kept as pending so the gap is visible in the runner.
-describe("portal-token capabilities (Epic E)", () => {
+// ── §7 portal-token capabilities (E4) ──────────────────────────────────────
+// Portal tokens never produce an AuthCtx (they get the capability-scoped
+// PortalCtx in dal/portal.ts). The behavioral proofs live in
+// tests/authz/portal-dal.test.ts (token scope + client-stage attribution) and
+// tests/unit/server/with-portal-action.test.ts (capability gate). Here we lock
+// the STRUCTURAL guarantee this matrix is responsible for: a portal ctx grants
+// only its capability and can never reach the internal role gate.
+describe("portal-token capabilities (E4)", () => {
+  const portalCtx: PortalCtx = {
+    orgId: "org_1",
+    brandId: "brand_1",
+    tokenId: "tok_1",
+    capability: "approve",
+    postIds: ["post_1"],
+  };
+
+  it("a PortalCtx carries a capability, not a role", () => {
+    expect(portalCtx.capability).toBe("approve");
+    expect("role" in portalCtx).toBe(false);
+  });
+
+  it("cannot be passed to the internal role gate (compile-time, §6.5)", () => {
+    // Never invoked — executing authorize() on a role-less portal ctx is
+    // nonsense; the point is the type system rejects it, so no internal-role
+    // action is reachable through a portal token.
+    const rejectedAtCompileTime = () =>
+      // @ts-expect-error PortalCtx is deliberately OUTSIDE the AuthCtx union (§6.5).
+      authorize(portalCtx, "post:approve");
+    expect(typeof rejectedAtCompileTime).toBe("function");
+  });
+
   it.todo(
-    "portal 'approve' token authorizes client-stage approve on scoped posts only",
+    "portal 'report' token authorizes analytics:view on scoped brand+month only (G4)",
   );
-  it.todo(
-    "portal 'report' token authorizes analytics:view on scoped brand+month only",
-  );
-  it.todo("portal token cannot perform any internal-role action");
 });

@@ -7,7 +7,7 @@ import {
   type AuthAuditEvent,
   type OrgAuditEvent,
 } from "@/lib/validation/audit";
-import type { AuthCtx } from "./types";
+import type { AuthCtx, PortalCtx } from "./types";
 
 /**
  * Auth-event audit writer (ADR-011 login audit events).
@@ -110,4 +110,27 @@ export async function recordAuditEvent(
   event: OrgAuditEvent,
 ): Promise<void> {
   await buildAuditInsert(ctx, event);
+}
+
+/**
+ * Client-portal audit insert (E4, §6.6 / §7 "every portal action is audited").
+ * A separate builder because a PortalCtx is deliberately NOT in the AuthCtx
+ * union — a portal decision is attributed as actor_type 'portal_token' with the
+ * token id as the actor id (audit_log_actor_type_check allows 'portal_token').
+ * Tenancy (org_id) comes from the token's ctx, never input. Composed into the
+ * decision's atomic db.batch exactly like buildAuditInsert (Case A).
+ */
+export function buildPortalAuditInsert(ctx: PortalCtx, event: OrgAuditEvent) {
+  const e = orgAuditEventSchema.parse(event);
+  return db.insert(auditLog).values({
+    orgId: ctx.orgId,
+    actorType: "portal_token",
+    actorId: ctx.tokenId,
+    action: e.action,
+    entityType: e.entityType,
+    entityId: e.entityId,
+    ipAddress: e.ipAddress ?? null,
+    userAgent: e.userAgent ?? null,
+    metadata: e.metadata ?? null,
+  });
 }

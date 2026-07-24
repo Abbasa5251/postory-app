@@ -20,6 +20,7 @@ import { cn } from "@/lib/utils";
 import type { CommentView } from "@/server/dal/comments";
 import type { ReviewPost } from "@/server/dal/posts";
 import { approvePost, requestChanges } from "@/server/actions/posts";
+import { resendClientLink, revokeClientLink } from "@/server/actions/portal";
 import { CommentThread } from "../comments/comment-thread";
 import type { MentionMember } from "../comments/mention-textarea";
 import type { MediaAssetView } from "../composer/media-types";
@@ -27,6 +28,9 @@ import { PostPreview, type PreviewIdentity } from "../composer/post-preview";
 
 /** Per-brand → per-platform identity (the queue spans brands — E2). */
 type Identities = Record<string, Record<Platform, PreviewIdentity>>;
+
+/** A post's live client link (E4) — whether one is active + when it expires. */
+export type ClientLinkInfo = { active: boolean; expiresAt: Date | null };
 
 /** Identity for a post's platform, with a safe fallback for a brand/platform gap. */
 function identityFor(
@@ -88,6 +92,7 @@ export function ReviewQueue({
   identities,
   commentsByPost,
   membersByBrand,
+  clientLinks,
   canComment,
   canApprove,
 }: {
@@ -97,6 +102,8 @@ export function ReviewQueue({
   commentsByPost: Record<string, CommentView[]>;
   // E3 @mention picker, keyed by brand — each post offers its own brand's team.
   membersByBrand: Record<string, MentionMember[]>;
+  // E4 client-link status, keyed by post (only CLIENT_REVIEW posts have one).
+  clientLinks: Record<string, ClientLinkInfo | undefined>;
   canComment: boolean;
   canApprove: boolean;
 }) {
@@ -110,6 +117,7 @@ export function ReviewQueue({
           identities={identities}
           comments={commentsByPost[post.id] ?? []}
           members={membersByBrand[post.brandId] ?? []}
+          clientLink={clientLinks[post.id]}
           canComment={canComment}
           canApprove={canApprove}
         />
@@ -124,6 +132,7 @@ function ReviewRow({
   identities,
   comments,
   members,
+  clientLink,
   canComment,
   canApprove,
 }: {
@@ -132,6 +141,7 @@ function ReviewRow({
   identities: Identities;
   comments: CommentView[];
   members: MentionMember[];
+  clientLink: ClientLinkInfo | undefined;
   canComment: boolean;
   canApprove: boolean;
 }) {
@@ -229,7 +239,9 @@ function ReviewRow({
             identities={identities}
             comments={comments}
             members={members}
+            clientLink={clientLink}
             canComment={canComment}
+            canApprove={canApprove}
           />
           {canAct ? (
             <DialogFooter>
@@ -323,14 +335,18 @@ function ReviewModalBody({
   identities,
   comments,
   members,
+  clientLink,
   canComment,
+  canApprove,
 }: {
   post: ReviewPost;
   mediaAssets: MediaAssetView[];
   identities: Identities;
   comments: CommentView[];
   members: MentionMember[];
+  clientLink: ClientLinkInfo | undefined;
   canComment: boolean;
+  canApprove: boolean;
 }) {
   const targets = post.content?.targets ?? [];
   const [tab, setTab] = useState<Platform | undefined>(targets[0]);
@@ -388,6 +404,13 @@ function ReviewModalBody({
             </TabsContent>
           );
         })}
+        {/* E4: when the post is waiting on the client, reviewers can resend or
+            revoke the client's magic link. */}
+        {canApprove && post.status === "CLIENT_REVIEW" && (
+          <div className="mt-6 border-t pt-4">
+            <ClientReviewPanel postId={post.id} clientLink={clientLink} />
+          </div>
+        )}
         {/* Post-level discussion (outside TabsContent so it shows on every
             tab) — E3 comments + @mentions + resolve. */}
         <div className="mt-6 border-t pt-4">
@@ -498,6 +521,79 @@ function ModalActions({
       {approve.message && (
         <p role="alert" className="text-right text-xs text-destructive">
           {approve.message}
+        </p>
+      )}
+    </div>
+  );
+}
+
+const LINK_EXPIRY_FMT = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  timeZone: "UTC",
+});
+
+/**
+ * Client-link management for a CLIENT_REVIEW post (E4). The magic link itself is
+ * never shown (only its hash is stored) — the agency can Resend (mint + email a
+ * fresh link, invalidating the old) or Revoke (kill the active link). Both
+ * re-enforce post:approve server-side.
+ */
+function ClientReviewPanel({
+  postId,
+  clientLink,
+}: {
+  postId: string;
+  clientLink: ClientLinkInfo | undefined;
+}) {
+  const router = useRouter();
+  const resend = useActionForm(resendClientLink, {
+    onSuccess: () => {
+      toast.success("A fresh approval link is on its way to the client.");
+      router.refresh();
+    },
+  });
+  const revoke = useActionForm(revokeClientLink, {
+    onSuccess: () => {
+      toast.success("Client link revoked.");
+      router.refresh();
+    },
+  });
+  const busy = resend.pending || revoke.pending;
+
+  return (
+    <div className="space-y-2">
+      <p className="text-xs font-medium text-muted-foreground">Client link</p>
+      <p className="text-sm text-foreground">
+        {clientLink?.active && clientLink.expiresAt
+          ? `Sent to the client · expires ${LINK_EXPIRY_FMT.format(clientLink.expiresAt)}`
+          : "No active link — resend to let the client review this post."}
+      </p>
+      <div className="flex gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          onClick={() => void resend.run({ postId })}
+        >
+          {resend.pending ? "Sending…" : "Resend link"}
+        </Button>
+        {clientLink?.active && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            onClick={() => void revoke.run({ postId })}
+          >
+            {revoke.pending ? "Revoking…" : "Revoke"}
+          </Button>
+        )}
+      </div>
+      {(resend.message || revoke.message) && (
+        <p role="alert" className="text-xs text-destructive">
+          {resend.message ?? revoke.message}
         </p>
       )}
     </div>
