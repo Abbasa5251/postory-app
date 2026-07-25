@@ -25,7 +25,13 @@ export function uniqueSuffix(): string {
 }
 
 export async function withClient<T>(fn: (c: Client) => Promise<T>): Promise<T> {
-  const client = new Client({ connectionString: DATABASE_URL });
+  const client = new Client({
+    connectionString: DATABASE_URL,
+    // Fail fast when the DB is unreachable (pg's default is to wait on the
+    // socket indefinitely) so the canConnect probe skips instead of hanging;
+    // generous enough not to false-skip on a cold local docker stack.
+    connectionTimeoutMillis: 5_000,
+  });
   await client.connect();
   try {
     return await fn(client);

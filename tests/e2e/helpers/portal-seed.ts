@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import type { Client } from "pg";
 import { withClient } from "./db";
 
 /**
@@ -20,6 +21,34 @@ export { canConnect } from "./db";
 // looks the token up by this hash.
 export function hashToken(raw: string): string {
   return createHash("sha256").update(raw).digest("base64url");
+}
+
+/**
+ * Insert an active `approve` portal token scoped to one post (shared by the
+ * portal seed below and auth-seed's `seedPortalTokenForPost`). Expiry defaults
+ * to one hour out; pass a past date to seed an expired link.
+ */
+export async function insertPortalToken(
+  c: Client,
+  opts: {
+    orgId: string;
+    brandId: string;
+    postId: string;
+    rawToken: string;
+    expiresAt?: Date;
+  },
+): Promise<void> {
+  await c.query(
+    `insert into portal_tokens (org_id, brand_id, token_hash, capability, scope, expires_at)
+     values ($1, $2, $3, 'approve', $4::jsonb, $5)`,
+    [
+      opts.orgId,
+      opts.brandId,
+      hashToken(opts.rawToken),
+      JSON.stringify({ postIds: [opts.postId] }),
+      opts.expiresAt ?? new Date(Date.now() + 60 * 60 * 1000), // 1 hour
+    ],
+  );
 }
 
 export type PortalSeed = {
@@ -81,17 +110,7 @@ export async function seedPortalApproval(opts?: {
       version.rows[0].id,
       postId,
     ]);
-    await c.query(
-      `insert into portal_tokens (org_id, brand_id, token_hash, capability, scope, expires_at)
-       values ($1, $2, $3, 'approve', $4::jsonb, $5)`,
-      [
-        orgId,
-        brandId,
-        hashToken(rawToken),
-        JSON.stringify({ postIds: [postId] }),
-        expiresAt,
-      ],
-    );
+    await insertPortalToken(c, { orgId, brandId, postId, rawToken, expiresAt });
     return { brandId, postId };
   });
 

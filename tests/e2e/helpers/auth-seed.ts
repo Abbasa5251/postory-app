@@ -2,8 +2,9 @@ import { createHmac, randomBytes } from "node:crypto";
 // node_modules import — allowed; the runner must never import src/server/**.
 import { hashPassword } from "better-auth/crypto";
 import type { BrowserContext } from "@playwright/test";
+import type { Client } from "pg";
 import { uniqueSuffix, withClient } from "./db";
-import { hashToken } from "./portal-seed";
+import { insertPortalToken } from "./portal-seed";
 
 /**
  * Authenticated-session seeding for E2E (AGENTS.md §11). Dashboard surfaces
@@ -175,147 +176,156 @@ export async function seedAuthedOrg(opts?: {
 
   const { brandIds, postIds, accountIdsByBrand } = await withClient(
     async (c) => {
-      await c.query(
-        `insert into "user" (id, name, email, email_verified, created_at, updated_at)
-         values ($1, $2, $3, true, now(), now())`,
-        [userId, name, email],
-      );
-      if (passwordHash) {
-        await c.query(
-          `insert into account (id, account_id, provider_id, user_id, password, created_at, updated_at)
-           values ($1, $2, 'credential', $2, $3, now(), now())`,
-          [`e2e_acc_${suffix}`, userId, passwordHash],
-        );
+      // One transaction for the whole graph: a mid-seed failure (bad spec,
+      // constraint violation) must not leak partial rows — the caller never
+      // receives the seed object, so afterEach cleanup would never run.
+      await c.query("begin");
+      try {
+        const result = await insertSeedGraph(c);
+        await c.query("commit");
+        return result;
+      } catch (error) {
+        await c.query("rollback");
+        throw error;
       }
-      if (withOrg) {
-        await c.query(
-          "insert into organization (id, name, slug, created_at) values ($1, $2, $3, now())",
-          [orgId, opts?.orgName ?? "E2E Agency", `e2e-${suffix}`],
-        );
-        await c.query(
-          `insert into member (id, organization_id, user_id, role, created_at)
-           values ($1, $2, $3, $4, now())`,
-          [memberId, orgId, userId, role],
-        );
-      }
-      await c.query(
-        `insert into session (id, expires_at, token, created_at, updated_at, user_id, active_organization_id)
-         values ($1, $2, $3, now(), now(), $4, $5)`,
-        [
-          sessionId,
-          sessionExpires,
-          sessionToken,
-          userId,
-          withOrg ? orgId : null,
-        ],
-      );
-
-      const brandIds: string[] = [];
-      const accountIdsByBrand: Record<
-        string,
-        Partial<Record<Platform, string>>
-      > = {};
-      for (const [i, spec] of (opts?.brands ?? []).entries()) {
-        const brand = await c.query(
-          `insert into brands (org_id, name, slug, timezone, requires_client_approval, client_contact_email)
-           values ($1, $2, $3, $4, $5, $6) returning id`,
-          [
-            orgId,
-            spec.name ?? `E2E Brand ${i + 1}`,
-            `e2e-brand-${i + 1}-${suffix}`,
-            spec.timezone ?? "UTC",
-            spec.requiresClientApproval ?? false,
-            spec.clientContactEmail ?? "client@e2e.test",
-          ],
-        );
-        const brandId: string = brand.rows[0].id;
-        brandIds.push(brandId);
-        accountIdsByBrand[brandId] = {};
-
-        if (spec.assignMember ?? true) {
-          await c.query(
-            "insert into brand_members (org_id, brand_id, member_id) values ($1, $2, $3)",
-            [orgId, brandId, memberId],
-          );
-        }
-
-        const accounts = (spec.platforms ?? []).map((p) =>
-          typeof p === "string" ? { platform: p } : p,
-        );
-        if (accounts.length > 0) {
-          // ADR-009 (re-amended): exactly one Zernio profile per brand.
-          const profile = await c.query(
-            `insert into zernio_profiles (org_id, brand_id, zernio_profile_id)
-             values ($1, $2, $3) returning id`,
-            [orgId, brandId, `e2e-zp-${i + 1}-${suffix}`],
-          );
-          for (const account of accounts) {
-            const row = await c.query(
-              `insert into social_accounts (org_id, brand_id, zernio_profile_id, platform, zernio_account_id, handle, status)
-               values ($1, $2, $3, $4, $5, $6, $7) returning id`,
-              [
-                orgId,
-                brandId,
-                profile.rows[0].id,
-                account.platform,
-                `e2e-acct-${i + 1}-${account.platform}-${suffix}`,
-                account.handle ?? `e2e.${account.platform}`,
-                account.status ?? "connected",
-              ],
-            );
-            accountIdsByBrand[brandId][account.platform] = row.rows[0].id;
-          }
-        }
-      }
-
-      const postIds: string[] = [];
-      for (const [i, spec] of (opts?.posts ?? []).entries()) {
-        const brandId = brandIds[spec.brand ?? 0];
-        if (!brandId) throw new Error(`post ${i}: no seeded brand`);
-        const targets = spec.targets ?? ["instagram"];
-        const caption = spec.caption ?? `E2E caption ${i + 1} ${suffix}`;
-        const post = await c.query(
-          `insert into posts (org_id, brand_id, status, created_by, scheduled_for, scheduled_tz)
-           values ($1, $2, $3, $4, $5, $6) returning id`,
-          [
-            orgId,
-            brandId,
-            spec.status,
-            spec.createdByMember ? memberId : null,
-            spec.scheduledFor ?? null,
-            spec.scheduledFor ? "UTC" : null,
-          ],
-        );
-        const postId: string = post.rows[0].id;
-        postIds.push(postId);
-        const version = await c.query(
-          "insert into post_versions (org_id, post_id, version_no, content) values ($1, $2, 1, $3::jsonb) returning id",
-          [orgId, postId, JSON.stringify(contentFor(caption, targets))],
-        );
-        await c.query(
-          "update posts set current_version_id = $1 where id = $2",
-          [version.rows[0].id, postId],
-        );
-        if (spec.withPlatformRows) {
-          for (const platform of targets) {
-            const accountId = accountIdsByBrand[brandId]?.[platform];
-            if (!accountId) {
-              throw new Error(
-                `post ${i}: withPlatformRows needs a seeded ${platform} account on the brand`,
-              );
-            }
-            await c.query(
-              `insert into post_platforms (org_id, brand_id, post_id, social_account_id)
-               values ($1, $2, $3, $4)`,
-              [orgId, brandId, postId, accountId],
-            );
-          }
-        }
-      }
-
-      return { brandIds, postIds, accountIdsByBrand };
     },
   );
+
+  async function insertSeedGraph(c: Client) {
+    await c.query(
+      `insert into "user" (id, name, email, email_verified, created_at, updated_at)
+         values ($1, $2, $3, true, now(), now())`,
+      [userId, name, email],
+    );
+    if (passwordHash) {
+      await c.query(
+        `insert into account (id, account_id, provider_id, user_id, password, created_at, updated_at)
+           values ($1, $2, 'credential', $2, $3, now(), now())`,
+        [`e2e_acc_${suffix}`, userId, passwordHash],
+      );
+    }
+    if (withOrg) {
+      await c.query(
+        "insert into organization (id, name, slug, created_at) values ($1, $2, $3, now())",
+        [orgId, opts?.orgName ?? "E2E Agency", `e2e-${suffix}`],
+      );
+      await c.query(
+        `insert into member (id, organization_id, user_id, role, created_at)
+           values ($1, $2, $3, $4, now())`,
+        [memberId, orgId, userId, role],
+      );
+    }
+    await c.query(
+      `insert into session (id, expires_at, token, created_at, updated_at, user_id, active_organization_id)
+         values ($1, $2, $3, now(), now(), $4, $5)`,
+      [sessionId, sessionExpires, sessionToken, userId, withOrg ? orgId : null],
+    );
+
+    const brandIds: string[] = [];
+    const accountIdsByBrand: Record<
+      string,
+      Partial<Record<Platform, string>>
+    > = {};
+    for (const [i, spec] of (opts?.brands ?? []).entries()) {
+      const brand = await c.query(
+        `insert into brands (org_id, name, slug, timezone, requires_client_approval, client_contact_email)
+           values ($1, $2, $3, $4, $5, $6) returning id`,
+        [
+          orgId,
+          spec.name ?? `E2E Brand ${i + 1}`,
+          `e2e-brand-${i + 1}-${suffix}`,
+          spec.timezone ?? "UTC",
+          spec.requiresClientApproval ?? false,
+          spec.clientContactEmail ?? "client@e2e.test",
+        ],
+      );
+      const brandId: string = brand.rows[0].id;
+      brandIds.push(brandId);
+      accountIdsByBrand[brandId] = {};
+
+      if (spec.assignMember ?? true) {
+        await c.query(
+          "insert into brand_members (org_id, brand_id, member_id) values ($1, $2, $3)",
+          [orgId, brandId, memberId],
+        );
+      }
+
+      const accounts = (spec.platforms ?? []).map((p) =>
+        typeof p === "string" ? { platform: p } : p,
+      );
+      if (accounts.length > 0) {
+        // ADR-009 (re-amended): exactly one Zernio profile per brand.
+        const profile = await c.query(
+          `insert into zernio_profiles (org_id, brand_id, zernio_profile_id)
+             values ($1, $2, $3) returning id`,
+          [orgId, brandId, `e2e-zp-${i + 1}-${suffix}`],
+        );
+        for (const account of accounts) {
+          const row = await c.query(
+            `insert into social_accounts (org_id, brand_id, zernio_profile_id, platform, zernio_account_id, handle, status)
+               values ($1, $2, $3, $4, $5, $6, $7) returning id`,
+            [
+              orgId,
+              brandId,
+              profile.rows[0].id,
+              account.platform,
+              `e2e-acct-${i + 1}-${account.platform}-${suffix}`,
+              account.handle ?? `e2e.${account.platform}`,
+              account.status ?? "connected",
+            ],
+          );
+          accountIdsByBrand[brandId][account.platform] = row.rows[0].id;
+        }
+      }
+    }
+
+    const postIds: string[] = [];
+    for (const [i, spec] of (opts?.posts ?? []).entries()) {
+      const brandId = brandIds[spec.brand ?? 0];
+      if (!brandId) throw new Error(`post ${i}: no seeded brand`);
+      const targets = spec.targets ?? ["instagram"];
+      const caption = spec.caption ?? `E2E caption ${i + 1} ${suffix}`;
+      const post = await c.query(
+        `insert into posts (org_id, brand_id, status, created_by, scheduled_for, scheduled_tz)
+           values ($1, $2, $3, $4, $5, $6) returning id`,
+        [
+          orgId,
+          brandId,
+          spec.status,
+          spec.createdByMember ? memberId : null,
+          spec.scheduledFor ?? null,
+          spec.scheduledFor ? "UTC" : null,
+        ],
+      );
+      const postId: string = post.rows[0].id;
+      postIds.push(postId);
+      const version = await c.query(
+        "insert into post_versions (org_id, post_id, version_no, content) values ($1, $2, 1, $3::jsonb) returning id",
+        [orgId, postId, JSON.stringify(contentFor(caption, targets))],
+      );
+      await c.query("update posts set current_version_id = $1 where id = $2", [
+        version.rows[0].id,
+        postId,
+      ]);
+      if (spec.withPlatformRows) {
+        for (const platform of targets) {
+          const accountId = accountIdsByBrand[brandId]?.[platform];
+          if (!accountId) {
+            throw new Error(
+              `post ${i}: withPlatformRows needs a seeded ${platform} account on the brand`,
+            );
+          }
+          await c.query(
+            `insert into post_platforms (org_id, brand_id, post_id, social_account_id)
+               values ($1, $2, $3, $4)`,
+            [orgId, brandId, postId, accountId],
+          );
+        }
+      }
+    }
+
+    return { brandIds, postIds, accountIdsByBrand };
+  }
 
   const cookie = {
     name: SESSION_COOKIE,
@@ -396,17 +406,13 @@ export async function seedPortalTokenForPost(
 ): Promise<{ rawToken: string }> {
   const rawToken = randomBytes(32).toString("base64url");
   await withClient((c) =>
-    c.query(
-      `insert into portal_tokens (org_id, brand_id, token_hash, capability, scope, expires_at)
-       values ($1, $2, $3, 'approve', $4::jsonb, $5)`,
-      [
-        orgId,
-        brandId,
-        hashToken(rawToken),
-        JSON.stringify({ postIds: [postId] }),
-        opts?.expiresAt ?? new Date(Date.now() + 60 * 60 * 1000),
-      ],
-    ),
+    insertPortalToken(c, {
+      orgId,
+      brandId,
+      postId,
+      rawToken,
+      expiresAt: opts?.expiresAt,
+    }),
   );
   return { rawToken };
 }
