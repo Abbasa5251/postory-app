@@ -77,6 +77,19 @@ test.describe("client portal (E4)", () => {
     expect(await seed.getPostStatus()).toBe("CHANGES_REQUESTED");
   });
 
+  test("an expired token shows the invalid-link page", async ({ page }) => {
+    seed = await seedPortalApproval({
+      expiresAt: new Date(Date.now() - 60 * 60 * 1000), // expired an hour ago
+    });
+    await page.goto(`/portal/approve/${seed.rawToken}`);
+
+    await expect(
+      page.getByRole("heading", { name: /link isn.t available/i }),
+    ).toBeVisible();
+    // The post is untouched — an expired link can't drive a transition.
+    expect(await seed.getPostStatus()).toBe("CLIENT_REVIEW");
+  });
+
   test("a revoked token shows the invalid-link page", async ({ page }) => {
     seed = await seedPortalApproval();
     await seed.revokeToken();

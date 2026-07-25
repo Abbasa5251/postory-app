@@ -1,50 +1,54 @@
 import { createHash, randomBytes } from "node:crypto";
-import dotenv from "dotenv";
-import { Client } from "pg";
+import type { Client } from "pg";
+import { withClient } from "./db";
 
 /**
  * E2E seeding for the E4 client portal. The portal is token-based and
  * session-less, so a browser test can drive it directly — but it needs a real
  * CLIENT_REVIEW post with a live portal token in the DB. This helper inserts
- * that graph straight over the Postgres wire (the app itself talks to the same
- * DB through the neon-http proxy) and hands back the RAW token for the magic
- * link. Everything hangs off one better-auth `organization` row whose `org_id`
- * FKs are ON DELETE cascade, so teardown is a single delete.
+ * that graph straight over the Postgres wire (shared plumbing in ./db) and
+ * hands back the RAW token for the magic link. Everything hangs off one
+ * better-auth `organization` row whose `org_id` FKs are ON DELETE cascade, so
+ * teardown is a single delete.
  *
  * Requires the local stack (`npm run stack:up` + `npm run db:migrate`).
  */
 
-// Playwright doesn't load .env for the test-runner process (only the webServer
-// command does), so load it here; fall back to the docker-compose local URL.
-dotenv.config({ path: [".env.local", ".env"], quiet: true });
-const DATABASE_URL =
-  process.env.DATABASE_URL ??
-  "postgres://postory:postory@localhost:5432/postory";
+// Re-export so existing specs importing the probe from here keep working.
+export { canConnect } from "./db";
 
 // MUST match src/server/services/portal-token.ts (sha256 → base64url): the app
 // looks the token up by this hash.
-function hashToken(raw: string): string {
+export function hashToken(raw: string): string {
   return createHash("sha256").update(raw).digest("base64url");
 }
 
-async function withClient<T>(fn: (c: Client) => Promise<T>): Promise<T> {
-  const client = new Client({ connectionString: DATABASE_URL });
-  await client.connect();
-  try {
-    return await fn(client);
-  } finally {
-    await client.end();
-  }
-}
-
-/** True if local Postgres is reachable — the E2E suite skips when it isn't. */
-export async function canConnect(): Promise<boolean> {
-  try {
-    await withClient((c) => c.query("select 1"));
-    return true;
-  } catch {
-    return false;
-  }
+/**
+ * Insert an active `approve` portal token scoped to one post (shared by the
+ * portal seed below and auth-seed's `seedPortalTokenForPost`). Expiry defaults
+ * to one hour out; pass a past date to seed an expired link.
+ */
+export async function insertPortalToken(
+  c: Client,
+  opts: {
+    orgId: string;
+    brandId: string;
+    postId: string;
+    rawToken: string;
+    expiresAt?: Date;
+  },
+): Promise<void> {
+  await c.query(
+    `insert into portal_tokens (org_id, brand_id, token_hash, capability, scope, expires_at)
+     values ($1, $2, $3, 'approve', $4::jsonb, $5)`,
+    [
+      opts.orgId,
+      opts.brandId,
+      hashToken(opts.rawToken),
+      JSON.stringify({ postIds: [opts.postId] }),
+      opts.expiresAt ?? new Date(Date.now() + 60 * 60 * 1000), // 1 hour
+    ],
+  );
 }
 
 export type PortalSeed = {
@@ -68,6 +72,8 @@ export type PortalSeed = {
 export async function seedPortalApproval(opts?: {
   orgName?: string;
   caption?: string;
+  /** Override token expiry (e.g. a past date for the expired-link test). */
+  expiresAt?: Date;
 }): Promise<PortalSeed> {
   const suffix = randomBytes(6).toString("hex");
   const orgId = `e2e_org_${suffix}`;
@@ -78,7 +84,7 @@ export async function seedPortalApproval(opts?: {
     targets: ["instagram"],
     variants: { instagram: { caption } },
   };
-  const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
+  const expiresAt = opts?.expiresAt ?? new Date(Date.now() + 60 * 60 * 1000); // 1 hour
 
   const { brandId, postId } = await withClient(async (c) => {
     await c.query(
@@ -104,17 +110,7 @@ export async function seedPortalApproval(opts?: {
       version.rows[0].id,
       postId,
     ]);
-    await c.query(
-      `insert into portal_tokens (org_id, brand_id, token_hash, capability, scope, expires_at)
-       values ($1, $2, $3, 'approve', $4::jsonb, $5)`,
-      [
-        orgId,
-        brandId,
-        hashToken(rawToken),
-        JSON.stringify({ postIds: [postId] }),
-        expiresAt,
-      ],
-    );
+    await insertPortalToken(c, { orgId, brandId, postId, rawToken, expiresAt });
     return { brandId, postId };
   });
 
