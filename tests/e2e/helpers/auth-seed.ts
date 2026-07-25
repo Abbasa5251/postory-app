@@ -185,7 +185,9 @@ export async function seedAuthedOrg(opts?: {
         await c.query("commit");
         return result;
       } catch (error) {
-        await c.query("rollback");
+        // Best-effort: a rollback failure (e.g. dropped connection) must not
+        // mask the original seeding error.
+        await c.query("rollback").catch(() => {});
         throw error;
       }
     },
@@ -368,16 +370,25 @@ export async function seedAuthedOrg(opts?: {
         role: memberRole,
       };
       await withClient(async (c) => {
-        await c.query(
-          `insert into "user" (id, name, email, email_verified, created_at, updated_at)
-           values ($1, $2, $3, true, now(), now())`,
-          [extra.userId, extra.name, extra.email],
-        );
-        await c.query(
-          `insert into member (id, organization_id, user_id, role, created_at)
-           values ($1, $2, $3, $4, now())`,
-          [extra.memberId, orgId, extra.userId, memberRole],
-        );
+        // Same contract as the main seed: both rows or neither — a failed
+        // member insert must not leak a user row cleanup can't see.
+        await c.query("begin");
+        try {
+          await c.query(
+            `insert into "user" (id, name, email, email_verified, created_at, updated_at)
+             values ($1, $2, $3, true, now(), now())`,
+            [extra.userId, extra.name, extra.email],
+          );
+          await c.query(
+            `insert into member (id, organization_id, user_id, role, created_at)
+             values ($1, $2, $3, $4, now())`,
+            [extra.memberId, orgId, extra.userId, memberRole],
+          );
+          await c.query("commit");
+        } catch (error) {
+          await c.query("rollback").catch(() => {});
+          throw error;
+        }
       });
       extraUserIds.push(extra.userId);
       return extra;
