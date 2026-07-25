@@ -53,13 +53,11 @@ test.describe("media library (D4)", () => {
     ).toBeVisible();
 
     // Upload via the hidden file input behind "Upload media".
-    await page
-      .locator('input[type="file"]')
-      .setInputFiles({
-        name: "e2e.png",
-        mimeType: "image/png",
-        buffer: PNG_1X1,
-      });
+    await page.locator('input[type="file"]').setInputFiles({
+      name: "e2e.png",
+      mimeType: "image/png",
+      buffer: PNG_1X1,
+    });
 
     // recordUpload persisted the asset with real object metadata (its HEAD
     // against MinIO succeeded) under the org/brand-scoped key.
