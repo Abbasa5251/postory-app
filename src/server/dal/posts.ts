@@ -569,11 +569,18 @@ export async function persistZernioPostId(
  *
  * Per-platform outcomes land on `post_platforms` (publish_status/publish_error/
  * published_at), each row CAS'd on the pre-terminal statuses AND gated on the
- * post still being in the read status — the F1 "M2" sibling-atomicity fix,
- * applied to this new writer only: when the post-level CAS matches 0 rows
- * (raced), the platform rows stay untouched too instead of committing as
- * orphan writes. The rolled-up `publish_result` jsonb on the post is the §4
- * single source the F5/G2 UIs parse back via `publishResultSchema`.
+ * post carrying the NEXT status — the F1 "M2" sibling-atomicity fix, applied
+ * to this new writer only. The gate must check `status = next`, NOT the read
+ * status: db.batch is ONE transaction executing statements sequentially, so by
+ * the time the platform updates run, the posts UPDATE (statement 1) has
+ * already flipped the row when the CAS applied — a read-status gate would be
+ * false on exactly the success path (fable review B1). `status = next` is true
+ * iff the CAS applied in THIS transaction: only this per-post-serialized
+ * processor (+ the F4 sweep) writes terminal statuses, so an already-`next`
+ * post can't be a stranger's write racing us. When the CAS raced (0 rows),
+ * the post is in some third state and the platform rows stay untouched. The
+ * rolled-up `publish_result` jsonb on the post is the §4 single source the
+ * F5/G2 UIs parse back via `publishResultSchema`.
  *
  * §13 hotspot: post state-machine transition + a scoping-sensitive write.
  */
@@ -597,13 +604,17 @@ export async function applyPublishOutcome(
   // scheduled) — the processor catches it and records the delivery as a no-op.
   const next = transition(post.status, input.action);
 
-  // Gate every sibling statement on the post-level CAS predicate so a raced
-  // transition (e.g. a concurrent unschedule) leaves the platform rows alone.
-  const postStillInReadStatus = sql`EXISTS (
+  // Gate every sibling statement on the post-level CAS having APPLIED: the
+  // posts UPDATE runs first in the same transaction, so the row already reads
+  // `next` when (and only when) the CAS matched — a raced transition (e.g. a
+  // concurrent unschedule) leaves the post in some other state and the
+  // platform rows untouched. See the header comment for why this checks the
+  // NEXT status, not the read status.
+  const postCasApplied = sql`EXISTS (
     SELECT 1 FROM ${posts}
     WHERE ${posts.id} = ${input.postId}
       AND ${posts.orgId} = ${ctx.orgId}
-      AND ${posts.status} = ${post.status}
+      AND ${posts.status} = ${next}
   )`;
 
   const platformUpdates = input.platformOutcomes.map((outcome) =>
@@ -623,7 +634,7 @@ export async function applyPublishOutcome(
           // Idempotent: only pre-terminal rows move; a replayed delivery
           // can't overwrite an already-recorded outcome.
           inArray(postPlatforms.publishStatus, ["pending", "publishing"]),
-          postStillInReadStatus,
+          postCasApplied,
         ),
       ),
   );

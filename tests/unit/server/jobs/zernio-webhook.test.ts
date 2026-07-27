@@ -134,7 +134,8 @@ function run(data: Record<string, unknown>) {
 const base = {
   providerEventId: "evt_pub_1",
   event: "post.published",
-  concurrencyKey: "zp_1",
+  // Mirrors the route's contract: post events are keyed `post:<zernioPostId>`.
+  concurrencyKey: "post:zp_1",
 };
 
 describe("zernioWebhookJob — post.published", () => {
@@ -309,6 +310,63 @@ describe("zernioWebhookJob — idempotency & ordering", () => {
     const { result, error } = await run(base);
     expect(error).toBeUndefined();
     expect(result).toEqual({ processed: false, reason: "row_missing" });
+  });
+
+  it("a signed-but-schema-violating payload records invalid_payload instead of hard-failing (poison guard)", async () => {
+    // A post event whose post object lacks the required id — spec drift.
+    const payload = {
+      id: "evt_bad_1",
+      event: "post.published",
+      timestamp: "2026-07-27T10:00:05Z",
+      post: { status: "published" },
+    };
+    getWebhookEventByProviderId.mockResolvedValue(eventRow(payload));
+    const { result, error } = await run({
+      ...base,
+      providerEventId: "evt_bad_1",
+    });
+    expect(error).toBeUndefined();
+    expect(result).toEqual({ processed: false, reason: "invalid_payload" });
+    expect(applyPublishOutcome).not.toHaveBeenCalled();
+    // Recorded as an error with processed_at left NULL (F4 tail), not a crash.
+    expect(markWebhookEventError).toHaveBeenCalledWith(
+      "we_1",
+      expect.stringContaining("invalid_payload:"),
+    );
+    expect(markWebhookEventProcessed).not.toHaveBeenCalled();
+  });
+
+  it("slug fallback is skipped when two targets share the platform (ambiguous, ADR-009)", async () => {
+    listPostPlatformTargets.mockResolvedValue([
+      {
+        socialAccountId: "acc_ig_a",
+        zernioAccountId: "z_ig_a",
+        platform: "instagram",
+      },
+      {
+        socialAccountId: "acc_ig_b",
+        zernioAccountId: "z_ig_b",
+        platform: "instagram",
+      },
+    ]);
+    const payload = {
+      ...PUBLISHED_PAYLOAD,
+      post: {
+        ...PUBLISHED_PAYLOAD.post,
+        // No accountId → only the (ambiguous) slug is available.
+        platforms: [{ platform: "instagram", status: "published" }],
+      },
+    };
+    getWebhookEventByProviderId.mockResolvedValue(eventRow(payload));
+    const { error } = await run(base);
+    expect(error).toBeUndefined();
+    // The post-level flip still applies, but NO arbitrary row is stamped.
+    const [, input] = applyPublishOutcome.mock.calls[0]!;
+    expect(input.platformOutcomes).toEqual([]);
+    expect(logWarn).toHaveBeenCalledWith(
+      "zernio webhook platform entry matched no target",
+      expect.objectContaining({ ambiguous: true }),
+    );
   });
 });
 

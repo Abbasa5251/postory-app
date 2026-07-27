@@ -759,8 +759,11 @@ describe("applyPublishOutcome — webhook-owned terminal edges (F3)", () => {
     expect(postUpdate.set).not.toHaveProperty("zernioPostId");
 
     // Per-platform row: org-scoped, pinned to the account, idempotent on
-    // pre-terminal statuses, and gated on the post still being in the read
-    // status (the M2 sibling-atomicity fix for this writer).
+    // pre-terminal statuses, and EXISTS-gated on the post carrying the NEXT
+    // status (the M2 sibling-atomicity fix for this writer). The gate MUST
+    // bind `next` (PUBLISHED), not the read status: the posts UPDATE runs
+    // first in the same db.batch transaction, so the read status is already
+    // gone on exactly the success path (fable review B1).
     const platformUpdate = updates.find(
       (u) => type(u.set).publishStatus !== undefined,
     )!;
@@ -771,6 +774,8 @@ describe("applyPublishOutcome — webhook-owned terminal edges (F3)", () => {
     expect(platformWhere.params).toContain("pending");
     expect(platformWhere.params).toContain("publishing");
     expect(platformWhere.sql).toContain("EXISTS");
+    expect(platformWhere.params).toContain("PUBLISHED");
+    expect(platformWhere.params).not.toContain("SCHEDULED");
     expect(type(platformUpdate.set).publishStatus).toBe("published");
     expect(type(platformUpdate.set).publishedAt).toBe(publishedAt);
 
@@ -809,6 +814,8 @@ describe("applyPublishOutcome — webhook-owned terminal edges (F3)", () => {
     expect(type(postUpdate.set).status).toBe("FAILED");
     expect(type(platformUpdate.set).publishError).toBe("Rate limit");
     expect(type(platformUpdate.set).publishedAt).toBeNull();
+    // The sibling gate binds the NEXT status here too (B1 — see above).
+    expect(renderedSql(platformUpdate.where!).params).toContain("FAILED");
     expect(
       inserts.some((c) => type(c.values).action === "post.publish_failed"),
     ).toBe(true);

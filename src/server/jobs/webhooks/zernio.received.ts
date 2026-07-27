@@ -1,4 +1,5 @@
 import "server-only";
+import * as z from "zod";
 import type { PublishResult } from "@/lib/validation/posts";
 import { platformFromZernioSlug } from "@/lib/platforms/config";
 import { getSystemCtx } from "@/server/auth/context";
@@ -92,14 +93,18 @@ export const zernioWebhookJob = inngest.createFunction(
     retries: 3,
     concurrency: [{ key: "event.data.concurrencyKey", limit: 1 }],
     triggers: [zernioWebhookReceivedEvent],
-    onFailure: async ({ event }) => {
+    // The top-level `error` arg is the real (deserialized) Error;
+    // `event.data.error` is inngest's plain serialized {name,message,stack}
+    // object, which `instanceof Error` would always fail (fable review M2).
+    onFailure: async ({ event, error }) => {
       const d = event.data.event.data;
       log.error("zernio webhook processing failed permanently", {
         event: "webhook.zernio.process_failed",
         providerEventId: d.providerEventId,
         zernioEvent: d.event,
+        error: error.message,
       });
-      captureError(event.data.error);
+      captureError(error);
       // Record the failure but leave processed_at NULL — the row stays in the
       // unprocessed tail the F4 sweep scans.
       const row = await getWebhookEventByProviderId(
@@ -107,11 +112,7 @@ export const zernioWebhookJob = inngest.createFunction(
         d.providerEventId,
       );
       if (row) {
-        const message =
-          event.data.error instanceof Error
-            ? event.data.error.message
-            : String(event.data.error);
-        await markWebhookEventError(row.id, message.slice(0, 500));
+        await markWebhookEventError(row.id, error.message.slice(0, 500));
       }
     },
   },
@@ -136,63 +137,27 @@ export const zernioWebhookJob = inngest.createFunction(
         return { kind: "skipped", reason: "already_processed" };
       }
 
-      const envelope = zernioWebhookEnvelopeSchema.parse(row.payload);
-      switch (envelope.event) {
-        case "post.published":
-        case "post.failed":
-          return applyPostOutcome(row.id, row.payload);
-        case "post.partial": {
-          // Founder call: partial semantics are F5's. Store + ack; the post
-          // stays as-is (the F4 sweep flags it if it never resolves).
-          const parsed = zernioPostWebhookSchema.parse(row.payload);
-          const resolved = await resolvePostByZernioPostId(parsed.post.id);
-          await markWebhookEventProcessed(row.id, {
-            orgId: resolved?.orgId ?? null,
-            note: "partial_deferred_f5",
-          });
-          log.warn("zernio post.partial deferred (F5)", {
-            event: "webhook.zernio.partial_deferred",
+      // A signed-but-schema-violating payload (Zernio spec drift) must not
+      // hard-fail into retries-exhausted: Zernio already got its 200 (no
+      // redelivery), so a poison delivery would strand silently until F4.
+      // Record it and move on instead (fable review M1); processed_at stays
+      // NULL so the F4 unprocessed-tail scan still surfaces it.
+      try {
+        return await dispatch(row.id, row.payload, d.providerEventId);
+      } catch (error) {
+        if (error instanceof z.ZodError) {
+          log.error("zernio webhook payload failed schema parse", {
+            event: "webhook.zernio.invalid_payload",
             providerEventId: d.providerEventId,
-            orgId: resolved?.orgId,
-            postId: resolved?.postId,
+            issues: z.prettifyError(error).slice(0, 300),
           });
-          return { kind: "skipped", reason: "partial_deferred_f5" };
-        }
-        case "account.disconnected": {
-          const parsed = zernioAccountDisconnectedWebhookSchema.parse(
-            row.payload,
+          await markWebhookEventError(
+            row.id,
+            `invalid_payload: ${z.prettifyError(error).slice(0, 400)}`,
           );
-          const account = await resolveAccountByZernioAccountId(
-            parsed.account.accountId,
-          );
-          if (!account) {
-            await markWebhookEventProcessed(row.id, {
-              note: "account_not_found",
-            });
-            return { kind: "skipped", reason: "account_not_found" };
-          }
-          // Marked processed AFTER the notify send below would be nicer, but
-          // the send is a separate memoized step; mark in the final step with
-          // the others by returning the resolution here.
-          return {
-            kind: "account",
-            orgId: account.orgId,
-            brandId: account.brandId,
-            socialAccountId: account.socialAccountId,
-            platform: account.platform,
-            handle: account.handle,
-            ...(parsed.account.displayName
-              ? { displayName: parsed.account.displayName }
-              : {}),
-            ...(parsed.account.reason ? { reason: parsed.account.reason } : {}),
-          };
+          return { kind: "skipped", reason: "invalid_payload" };
         }
-        default:
-          // Signed-but-unhandled (webhook.test, post.scheduled, …): ack + keep.
-          await markWebhookEventProcessed(row.id, {
-            note: `ignored:${envelope.event}`,
-          });
-          return { kind: "skipped", reason: `ignored:${envelope.event}` };
+        throw error;
       }
     });
 
@@ -253,6 +218,69 @@ export const zernioWebhookJob = inngest.createFunction(
 );
 
 /**
+ * Route a verified, stored delivery to its handler by event type. Runs INSIDE
+ * the `apply` step; a ZodError thrown from any parse here is caught by the
+ * step's poison-payload guard.
+ */
+async function dispatch(
+  rowId: string,
+  payload: unknown,
+  providerEventId: string,
+): Promise<ApplyOutcome> {
+  const envelope = zernioWebhookEnvelopeSchema.parse(payload);
+  switch (envelope.event) {
+    case "post.published":
+    case "post.failed":
+      return applyPostOutcome(rowId, payload);
+    case "post.partial": {
+      // Founder call: partial semantics are F5's. Store + ack; the post
+      // stays as-is (the F4 sweep flags it if it never resolves).
+      const parsed = zernioPostWebhookSchema.parse(payload);
+      const resolved = await resolvePostByZernioPostId(parsed.post.id);
+      await markWebhookEventProcessed(rowId, {
+        orgId: resolved?.orgId ?? null,
+        note: "partial_deferred_f5",
+      });
+      log.warn("zernio post.partial deferred (F5)", {
+        event: "webhook.zernio.partial_deferred",
+        providerEventId,
+        orgId: resolved?.orgId,
+        postId: resolved?.postId,
+      });
+      return { kind: "skipped", reason: "partial_deferred_f5" };
+    }
+    case "account.disconnected": {
+      const parsed = zernioAccountDisconnectedWebhookSchema.parse(payload);
+      const account = await resolveAccountByZernioAccountId(
+        parsed.account.accountId,
+      );
+      if (!account) {
+        await markWebhookEventProcessed(rowId, { note: "account_not_found" });
+        return { kind: "skipped", reason: "account_not_found" };
+      }
+      return {
+        kind: "account",
+        orgId: account.orgId,
+        brandId: account.brandId,
+        socialAccountId: account.socialAccountId,
+        platform: account.platform,
+        handle: account.handle,
+        ...(parsed.account.displayName
+          ? { displayName: parsed.account.displayName }
+          : {}),
+        ...(parsed.account.reason ? { reason: parsed.account.reason } : {}),
+      };
+    }
+    default:
+      // Signed-but-unhandled (webhook.test, post.scheduled, …): ack + keep.
+      await markWebhookEventProcessed(rowId, {
+        note: `ignored:${envelope.event}`,
+      });
+      return { kind: "skipped", reason: `ignored:${envelope.event}` };
+  }
+}
+
+/**
  * post.published / post.failed → the org-scoped terminal write. Split out for
  * readability; runs INSIDE the `apply` step (idempotent via the DAL CAS).
  */
@@ -288,23 +316,40 @@ async function applyPostOutcome(
   // the platform slug (F1 publishes one account per platform).
   const targets = await listPostPlatformTargets(ctx, resolved.postId);
   const byZernioAccount = new Map(targets.map((t) => [t.zernioAccountId, t]));
-  const byPlatform = new Map(targets.map((t) => [t.platform, t]));
-  const publishedAt = parsed.post.publishedAt
-    ? new Date(parsed.post.publishedAt)
-    : new Date(parsed.timestamp);
+  // Slug fallback is only safe when it's unambiguous: `platforms[].accountId`
+  // is spec-optional and a post can span two accounts on ONE platform
+  // (ADR-009) — a single-winner platform map would stamp the outcome on an
+  // arbitrary row (fable review M3). Group, and fall back only on exactly one.
+  const byPlatform = new Map<string, typeof targets>();
+  for (const target of targets) {
+    byPlatform.set(target.platform, [
+      ...(byPlatform.get(target.platform) ?? []),
+      target,
+    ]);
+  }
+  // Malformed date-time strings must not become Invalid Date → a DB throw on
+  // the poison path (fable review L2); fall back to arrival time.
+  const parsedPublishedAt = new Date(
+    parsed.post.publishedAt ?? parsed.timestamp,
+  );
+  const publishedAt = Number.isNaN(parsedPublishedAt.getTime())
+    ? new Date()
+    : parsedPublishedAt;
 
   const platformOutcomes = [];
   for (const entry of parsed.post.platforms) {
     const slug = platformFromZernioSlug(entry.platform);
+    const slugMatches = slug ? (byPlatform.get(slug) ?? []) : [];
     const target =
       (entry.accountId ? byZernioAccount.get(entry.accountId) : undefined) ??
-      (slug ? byPlatform.get(slug) : undefined);
+      (slugMatches.length === 1 ? slugMatches[0] : undefined);
     if (!target) {
       log.warn("zernio webhook platform entry matched no target", {
         event: "webhook.zernio.unmatched_platform",
         orgId: resolved.orgId,
         postId: resolved.postId,
         platform: entry.platform,
+        ambiguous: slugMatches.length > 1,
       });
       continue;
     }
