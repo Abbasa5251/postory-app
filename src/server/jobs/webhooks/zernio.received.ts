@@ -184,9 +184,7 @@ export const zernioWebhookJob = inngest.createFunction(
             ...(parsed.account.displayName
               ? { displayName: parsed.account.displayName }
               : {}),
-            ...(parsed.account.reason
-              ? { reason: parsed.account.reason }
-              : {}),
+            ...(parsed.account.reason ? { reason: parsed.account.reason } : {}),
           };
         }
         default:
@@ -312,7 +310,10 @@ async function applyPostOutcome(
     }
     platformOutcomes.push({
       socialAccountId: target.socialAccountId,
-      status: entry.status === "published" ? ("published" as const) : ("failed" as const),
+      status:
+        entry.status === "published"
+          ? ("published" as const)
+          : ("failed" as const),
       publishedUrl: entry.publishedUrl ?? null,
       error: entry.error ?? null,
       publishedAt: entry.status === "published" ? publishedAt : null,

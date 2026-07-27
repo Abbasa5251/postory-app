@@ -144,9 +144,7 @@ export async function markWebhookEventError(
  * `getSystemCtx(orgId, …)` from it and reads/writes everything else through
  * the org-scoped posts DAL. Null when nothing matches (drift — F4 territory).
  */
-export async function resolvePostByZernioPostId(
-  zernioPostId: string,
-): Promise<{
+export async function resolvePostByZernioPostId(zernioPostId: string): Promise<{
   orgId: string;
   postId: string;
   brandId: string;

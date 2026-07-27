@@ -132,7 +132,12 @@ describe("markWebhookEventProcessed / markWebhookEventError — processor stamps
 describe("resolvers — deliberately UN-scoped unique-key resolution (job-only)", () => {
   it("resolvePostByZernioPostId: keys on posts_zernio_post_uidx, returns the resolution tuple only", async () => {
     const chain = makeSelectChain(select, [
-      { orgId: "org_1", postId: "post_1", brandId: "brand_1", status: "SCHEDULED" },
+      {
+        orgId: "org_1",
+        postId: "post_1",
+        brandId: "brand_1",
+        status: "SCHEDULED",
+      },
     ]);
     const resolved = await resolvePostByZernioPostId("zp_1");
     const query = renderedWhere(chain);

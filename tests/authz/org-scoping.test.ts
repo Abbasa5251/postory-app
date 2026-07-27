@@ -109,7 +109,13 @@ describe("listOrgAdminsAndOwners — org-scoped admin audience (F3)", () => {
       { id: "m3", userId: "u3", name: "R", email: "r@x.com", role: "approver" },
       { id: "m4", userId: "u4", name: "C", email: "c@x.com", role: "creator" },
       // better-auth comma-joined multi-role string still grants.
-      { id: "m5", userId: "u5", name: "M", email: "m@x.com", role: "member,admin" },
+      {
+        id: "m5",
+        userId: "u5",
+        name: "M",
+        email: "m@x.com",
+        role: "member,admin",
+      },
     ]);
     const admins = await listOrgAdminsAndOwners(systemCtx());
     const query = renderedWhere(chain);

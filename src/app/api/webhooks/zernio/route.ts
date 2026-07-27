@@ -80,9 +80,7 @@ export async function POST(req: Request): Promise<Response> {
       {
         providerEventId,
         event: envelope.data.event,
-        concurrencyKey: zernioPostId
-          ? `post:${zernioPostId}`
-          : providerEventId,
+        concurrencyKey: zernioPostId ? `post:${zernioPostId}` : providerEventId,
       },
       { id: `zernio-webhook-${providerEventId}` },
     ),

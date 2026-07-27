@@ -103,7 +103,11 @@ beforeEach(() => {
     status: "SCHEDULED",
   });
   listPostPlatformTargets.mockResolvedValue([
-    { socialAccountId: "acc_ig", zernioAccountId: "z_ig", platform: "instagram" },
+    {
+      socialAccountId: "acc_ig",
+      zernioAccountId: "z_ig",
+      platform: "instagram",
+    },
   ]);
   applyPublishOutcome.mockResolvedValue({ applied: true, status: "PUBLISHED" });
 });

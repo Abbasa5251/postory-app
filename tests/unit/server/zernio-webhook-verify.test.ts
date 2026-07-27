@@ -11,7 +11,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // t3-env snapshots process.env at import, so stubEnv doesn't reach it; mock the
 // env module with a mutable key (the codebase's vi.hoisted pattern).
 const { mockEnv } = vi.hoisted(() => ({
-  mockEnv: { ZERNIO_WEBHOOK_SECRET: "test-webhook-secret" as string | undefined },
+  mockEnv: {
+    ZERNIO_WEBHOOK_SECRET: "test-webhook-secret" as string | undefined,
+  },
 }));
 vi.mock("@/lib/env/server", () => ({ env: mockEnv }));
 
