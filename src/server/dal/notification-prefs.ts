@@ -2,10 +2,13 @@ import "server-only";
 import { and, eq, inArray } from "drizzle-orm";
 import { db } from "@/db/db";
 import { notificationPreferences } from "@/db/schemas/notifications";
+import type { NotificationPrefs } from "@/lib/validation/notifications";
 import { ForbiddenError } from "@/server/domain/errors";
 import { buildAuditInsert } from "./audit";
 import { orgScope } from "./scope";
 import type { AuthCtx } from "./types";
+
+export type { NotificationPrefs };
 
 /**
  * Notification preferences DAL (F3) — per-member email toggles for the Zernio
@@ -14,12 +17,6 @@ import type { AuthCtx } from "./types";
  * `member_id` is always `ctx.memberId` — never accepted as input — so the
  * `notifications:manage` permission every role holds can't reach another seat.
  */
-
-export type NotificationPrefs = {
-  notifyPostPublished: boolean;
-  notifyPostFailed: boolean;
-  notifyAccountDisconnected: boolean;
-};
 
 /** Keep in lockstep with the column defaults in db/schemas/notifications.ts. */
 export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
