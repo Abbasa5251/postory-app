@@ -75,12 +75,14 @@ export default async function CalendarPage({
 
   // Feed-accurate dialog previews: the referenced media + per-brand,
   // per-platform identities (first connected account, else the brand) — the
-  // approvals-page pattern, bounded by the visible range.
-  const mediaAssets = (await getMediaByIds(ctx, collectMediaIds(posts))).map(
-    toMediaAssetView,
-  );
+  // approvals-page pattern, bounded by the visible range. The two reads are
+  // independent (both derive from `posts` alone), so they run in parallel.
   const postBrandIds = [...new Set(posts.map((p) => p.brandId))];
-  const accounts = await listSocialAccountsForBrands(ctx, postBrandIds);
+  const [mediaRows, accounts] = await Promise.all([
+    getMediaByIds(ctx, collectMediaIds(posts)),
+    listSocialAccountsForBrands(ctx, postBrandIds),
+  ]);
+  const mediaAssets = mediaRows.map(toMediaAssetView);
   const firstAccount = new Map<string, (typeof accounts)[number]>();
   for (const account of accounts) {
     const key = `${account.brandId}:${account.platform}`;

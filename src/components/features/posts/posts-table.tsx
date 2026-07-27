@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { PLATFORM_CONFIG } from "@/lib/platforms/config";
 import { cn } from "@/lib/utils";
+import { firstCaption } from "@/lib/validation/posts";
 import type { BrandPost } from "@/server/dal/posts";
 import type { MediaAssetView } from "../composer/media-types";
 import { PostDialog, type Identities } from "./post-dialog";
@@ -144,10 +145,7 @@ export function PostsTable({
   );
 }
 
-/** First target's caption (trimmed) — the collapsed list-row title. */
+/** First target's caption (trimmed) — the collapsed list-row title (§4). */
 function captionOf(post: BrandPost): string {
-  const platform = post.content?.targets[0];
-  return platform
-    ? (post.content?.variants[platform]?.caption ?? "").trim()
-    : "";
+  return firstCaption(post.content).trim();
 }

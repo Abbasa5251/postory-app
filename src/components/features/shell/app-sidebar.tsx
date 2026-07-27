@@ -80,6 +80,9 @@ export function AppSidebar({
   approvalsCount?: number;
 }) {
   const { pathname, activeBrandId, section } = useBrandContext(brands);
+  // UX sugar only (§7) — the /approvals page + org routes re-gate server-side.
+  const isReviewer =
+    role === "owner" || role === "admin" || role === "approver";
 
   return (
     <Sidebar>
@@ -140,7 +143,7 @@ export function AppSidebar({
                 <span>Calendar</span>
               </SidebarMenuButton>
             </SidebarMenuItem>
-            {(role === "owner" || role === "admin" || role === "approver") && (
+            {isReviewer && (
               <SidebarMenuItem>
                 <SidebarMenuButton
                   isActive={pathname.startsWith("/approvals")}
@@ -162,7 +165,7 @@ export function AppSidebar({
           </SidebarMenu>
         </SidebarGroup>
 
-        {(role === "owner" || role === "admin" || role === "approver") && (
+        {isReviewer && (
           <>
             <SidebarSeparator />
 

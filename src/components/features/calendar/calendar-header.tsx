@@ -4,14 +4,9 @@ import { format } from "date-fns";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
+import { dayToDate } from "@/lib/calendar-grid";
 import { cn } from "@/lib/utils";
 import type { CalendarView } from "./search-params";
-
-/** "YYYY-MM-DD" → local-component Date for label formatting only. */
-function dayToDate(day: string): Date {
-  const [y, m, d] = day.split("-").map(Number);
-  return new Date(y!, m! - 1, d!);
-}
 
 /**
  * The mockup's second header row: ‹ › nav buttons, the period label

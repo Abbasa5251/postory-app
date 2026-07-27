@@ -55,7 +55,12 @@ export const reschedulePostJob = inngest.createFunction(
     const d = event.data;
     const ctx = getSystemCtx(d.orgId, JOB_NAME);
 
-    const current = await step.run("read-current", async () => {
+    // ONE step for read + PUT: a step's result is memoized across retries, so
+    // a split read step would replay stale DB values into a retried PUT — a
+    // newer drag's already-synced time could be regressed. Re-reading inside
+    // the same attempt as the PUT keeps every retry convergent on the CURRENT
+    // DB state (paired with the per-post concurrency of 1).
+    const result = await step.run("sync-reschedule", async () => {
       const post = await getPostForSchedule(ctx, d.postId);
       // Raced out of SCHEDULED (unschedule/publish start) between enqueue and
       // run — whatever owns the post now owns its Zernio state too.
@@ -70,31 +75,20 @@ export const reschedulePostJob = inngest.createFunction(
         // retries exhaust first.
         throw new Error("Zernio post not yet created — retrying.");
       }
-      return {
-        skip: false as const,
-        zernioPostId: post.zernioPostId,
-        // CURRENT DB values — never the event payload (convergence).
-        scheduledFor: post.scheduledFor.toISOString(),
-        timezone: post.scheduledTz ?? d.tz,
-      };
-    });
-
-    if (current.skip) {
-      log.warn("reschedule job skipped", {
-        event: "post.reschedule.skipped",
-        orgId: d.orgId,
-        postId: d.postId,
-        reason: current.reason,
-      });
-      return { synced: false, reason: current.reason };
-    }
-
-    const updated = await step.run("update-zernio-post", async () => {
+      // CURRENT DB values — never the event payload (convergence).
+      const scheduledFor = post.scheduledFor.toISOString();
+      const timezone = post.scheduledTz ?? d.tz;
       try {
-        return await updatePost(current.zernioPostId, {
-          scheduledFor: current.scheduledFor,
-          timezone: current.timezone,
+        const updated = await updatePost(post.zernioPostId, {
+          scheduledFor,
+          timezone,
         });
+        return {
+          skip: false as const,
+          zernioPostId: post.zernioPostId,
+          scheduledFor,
+          zernioStatus: updated.status ?? null,
+        };
       } catch (error) {
         if (
           error instanceof ZernioError &&
@@ -109,19 +103,29 @@ export const reschedulePostJob = inngest.createFunction(
             { cause: error },
           );
         }
-        throw error; // network/5xx → Inngest retry
+        throw error; // network/5xx → Inngest retry (with a fresh read)
       }
     });
+
+    if (result.skip) {
+      log.warn("reschedule job skipped", {
+        event: "post.reschedule.skipped",
+        orgId: d.orgId,
+        postId: d.postId,
+        reason: result.reason,
+      });
+      return { synced: false, reason: result.reason };
+    }
 
     log.info("post rescheduled in Zernio", {
       event: "post.reschedule.synced",
       orgId: d.orgId,
       postId: d.postId,
-      zernioPostId: current.zernioPostId,
-      scheduledFor: current.scheduledFor,
+      zernioPostId: result.zernioPostId,
+      scheduledFor: result.scheduledFor,
       previousScheduledFor: d.previousScheduledFor,
-      zernioStatus: updated.status ?? null,
+      zernioStatus: result.zernioStatus,
     });
-    return { synced: true, scheduledFor: current.scheduledFor };
+    return { synced: true, scheduledFor: result.scheduledFor };
   },
 );

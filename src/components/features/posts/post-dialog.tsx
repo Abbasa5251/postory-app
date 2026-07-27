@@ -68,6 +68,10 @@ export function PostDialog({
       <DialogContent className="max-w-lg">
         {post && (
           <PostDialogBody
+            // Key by identity: per-post state (active tab, schedule date/time)
+            // must reset if the selected post changes while the dialog is
+            // mounted — the tab literal from post A may not exist on post B.
+            key={post.id}
             post={post}
             brandName={brandName}
             timezone={timezone}

@@ -28,7 +28,7 @@ export type CalendarViewMode = "month" | "week";
 const WEEK_STARTS_ON = 0 as const;
 
 /** "YYYY-MM-DD" → a local-component Date work token. Throws on malformed input. */
-function dayToDate(day: string): Date {
+export function dayToDate(day: string): Date {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
   if (!m) throw new RangeError(`Invalid calendar day: "${day}".`);
   const [, y, mo, d] = m.map(Number);

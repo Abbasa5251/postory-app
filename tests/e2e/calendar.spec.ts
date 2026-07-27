@@ -24,8 +24,12 @@ function nextMonth(day: number): { day: string; at09: Date } {
 /**
  * Drag a pill onto a drop target. @dnd-kit's PointerSensor needs real
  * intermediate pointermoves (steps > 1) and >8px before it activates.
+ * boundingBox() does NOT auto-wait for visibility (it returns null on a
+ * still-hydrating element), so both ends are awaited visible first.
  */
 async function dragTo(page: Page, source: Locator, target: Locator) {
+  await expect(source).toBeVisible();
+  await expect(target).toBeVisible();
   const s = (await source.boundingBox())!;
   const t = (await target.boundingBox())!;
   await page.mouse.move(s.x + s.width / 2, s.y + s.height / 2);
@@ -258,6 +262,17 @@ test.describe("calendar (F2)", () => {
     });
     await seed.applyTo(context);
     await page.goto(`/calendar?view=week&date=${from.day}`);
+
+    // Wait for the mount effect's auto-scroll (to 7 AM) before reading drop
+    // coordinates — it doubles as a hydration signal, and a scroll firing
+    // mid-drag would shift the target slot under the pointer.
+    await expect
+      .poll(() =>
+        page
+          .locator("[data-week-scroll]")
+          .evaluate((el) => (el as HTMLElement).scrollTop),
+      )
+      .toBeGreaterThan(0);
 
     await dragTo(
       page,

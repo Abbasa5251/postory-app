@@ -95,14 +95,22 @@ export function CalendarView({
   // An optimistic override stays live until the refreshed server props agree
   // with it — derived (not cleared in an effect), so there's no one-frame
   // flash back between the action response and the RSC payload landing.
+  // Agreement is compared on the INSTANT the move resolves to (the same
+  // wallTimeToUtc the action runs, same brand tz) rather than round-tripped
+  // wall strings — a DST-gap wall time resolves to a shifted instant, so a
+  // string comparison would never converge and the pill would pulse forever.
   // Settled entries linger in state harmlessly; this memo ignores them.
   const activeMoves = useMemo(() => {
     const active: Record<string, PendingMove> = {};
     for (const [postId, move] of Object.entries(pendingMoves)) {
       const post = posts.find((p) => p.id === postId);
       if (!post) continue;
-      const wall = utcToWallTime(post.scheduledFor, post.brandTimezone);
-      if (wall.date !== move.date || wall.time !== move.time) {
+      const moveInstant = wallTimeToUtc(
+        move.date,
+        move.time,
+        post.brandTimezone,
+      );
+      if (moveInstant.getTime() !== post.scheduledFor.getTime()) {
         active[postId] = move;
       }
     }
@@ -190,11 +198,11 @@ export function CalendarView({
   // The dialog + tz hint need the selected/visible brand's identity.
   const focusedBrand =
     workspace ?? (brands.length === 1 ? brands[0]!.id : undefined);
+  const focusedBrandTimezone = focusedBrand
+    ? posts.find((p) => p.brandId === focusedBrand)?.brandTimezone
+    : undefined;
   const timezoneHint = focusedBrand
-    ? `Times shown in ${
-        posts.find((p) => p.brandId === focusedBrand)?.brandTimezone ??
-        "the brand's local time"
-      }`
+    ? `Times shown in ${focusedBrandTimezone ?? "the brand's local time"}`
     : "Times shown in each brand's local time";
   const showBrandDot = !focusedBrand && brands.length > 1;
 
@@ -233,7 +241,12 @@ export function CalendarView({
             onShowDay={(day) => void setNav({ view: "week", date: day })}
           />
         ) : (
-          <WeekGrid {...gridProps} />
+          // Now-indicator tz mirrors how `today` was computed: the focused
+          // brand's zone, or UTC on the multi-brand view.
+          <WeekGrid
+            {...gridProps}
+            nowTimezone={focusedBrandTimezone ?? "UTC"}
+          />
         )}
         <DragOverlay dropAnimation={null}>
           {dragging && (

@@ -147,8 +147,8 @@ describe("layoutDayChips", () => {
   });
 
   it("reuses a freed lane inside a chained cluster", () => {
-    // 09:00 (lane 0), 09:30 (lane 1), 10:00 — 09:00 ended at 520 < 480? No:
-    // 09:00 ends 432+40=472 ≤ 480 → 10:00 reuses lane 0; cluster spans all 3.
+    // 09:00 (lane 0) ends at 432+40=472 ≤ 480 (10:00's top), so 10:00 reuses
+    // lane 0 while 09:30 (lane 1) still overlaps — one cluster spans all 3.
     const layouts = layoutDayChips([9 * 60, 9 * 60 + 30, 10 * 60], opts);
     expect(layouts.map((l) => l.lane)).toEqual([0, 1, 0]);
     expect(layouts.every((l) => l.laneCount === 2)).toBe(true);
@@ -156,7 +156,7 @@ describe("layoutDayChips", () => {
 
   it("identical times stack side by side", () => {
     const layouts = layoutDayChips([600, 600, 600], opts);
-    expect(layouts.map((l) => l.lane).sort()).toEqual([0, 1, 2]);
+    expect(layouts.map((l) => l.lane).sort((a, b) => a - b)).toEqual([0, 1, 2]);
     expect(layouts.every((l) => l.laneCount === 3)).toBe(true);
   });
 

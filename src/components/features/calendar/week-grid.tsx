@@ -36,6 +36,7 @@ export function WeekGrid({
   canSchedule,
   pendingIds,
   onOpen,
+  nowTimezone,
 }: {
   anchor: string;
   today: string;
@@ -44,6 +45,8 @@ export function WeekGrid({
   canSchedule: boolean;
   pendingIds: ReadonlySet<string>;
   onOpen: (post: CalendarPost) => void;
+  /** The zone `today` was computed in — the now-indicator reads it too. */
+  nowTimezone: string;
 }) {
   const days = weekDays(anchor);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -75,7 +78,11 @@ export function WeekGrid({
             </div>
           ))}
         </div>
-        <div ref={scrollRef} className="max-h-[70vh] overflow-y-auto">
+        <div
+          ref={scrollRef}
+          data-week-scroll
+          className="max-h-[70vh] overflow-y-auto"
+        >
           <div className="grid grid-cols-[3rem_repeat(7,1fr)]">
             {/* Hour gutter. */}
             <div>
@@ -100,6 +107,7 @@ export function WeekGrid({
                 canSchedule={canSchedule}
                 pendingIds={pendingIds}
                 onOpen={onOpen}
+                nowTimezone={nowTimezone}
               />
             ))}
           </div>
@@ -118,6 +126,7 @@ function WeekDayColumn({
   canSchedule,
   pendingIds,
   onOpen,
+  nowTimezone,
 }: {
   day: string;
   isToday: boolean;
@@ -127,6 +136,7 @@ function WeekDayColumn({
   canSchedule: boolean;
   pendingIds: ReadonlySet<string>;
   onOpen: (post: CalendarPost) => void;
+  nowTimezone: string;
 }) {
   // Wall-clock minutes per chip, in the post's OWN brand timezone (matches the
   // bucketing), then GCal-style lane layout for overlaps.
@@ -183,7 +193,7 @@ function WeekDayColumn({
           </div>
         );
       })}
-      {isToday && <NowIndicator />}
+      {isToday && <NowIndicator timezone={nowTimezone} />}
     </div>
   );
 }
@@ -218,18 +228,24 @@ function WeekSlot({
   );
 }
 
-/** The current-time line on today's column — mounted-only (no SSR mismatch). */
-function NowIndicator() {
+/**
+ * The current-time line on today's column — mounted-only (no SSR mismatch).
+ * "Now" reads in the same zone the grid's `today` was computed in (the focused
+ * brand's, or UTC on the multi-brand view), never the viewer's local clock —
+ * otherwise the line would sit misaligned against the brand-local chips.
+ */
+function NowIndicator({ timezone }: { timezone: string }) {
   const [minutes, setMinutes] = useState<number | null>(null);
   useEffect(() => {
     const update = () => {
-      const now = new Date();
-      setMinutes(now.getHours() * 60 + now.getMinutes());
+      const { time } = utcToWallTime(new Date(), timezone);
+      const [h, m] = time.split(":").map(Number);
+      setMinutes(h! * 60 + m!);
     };
     update();
     const timer = setInterval(update, 60_000);
     return () => clearInterval(timer);
-  }, []);
+  }, [timezone]);
   if (minutes === null) return null;
   return (
     <div
