@@ -26,10 +26,13 @@ const STATUS_LABELS: Record<CalendarStatusFilter, string> = {
 };
 
 /**
- * The calendar filter row (F2): status + platform (+ brand when the member can
- * see more than one). Mirrors the E2 approvals filter pattern, with one
- * difference — these are client-side predicates over the already-fetched
- * visible range, so they write the URL with `shallow: true` (no RSC refetch).
+ * The calendar filter row (F2): brand + status + platform. The brand dropdown
+ * lists exactly the brands the member can see (the page's allowlist) and is
+ * ALWAYS rendered — it's the calendar's only brand-scoping control, so it must
+ * be discoverable (approvals-filters precedent). Mirrors the E2 approvals
+ * filter pattern, with one difference — these are client-side predicates over
+ * the already-fetched visible range, so they write the URL with
+ * `shallow: true` (no RSC refetch).
  */
 export function CalendarFilters({
   brands,
@@ -52,33 +55,31 @@ export function CalendarFilters({
 
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {brands.length > 1 && (
-        <Select
-          value={filters.workspace ?? ALL}
-          onValueChange={(value) => {
-            const v = value ?? ALL;
-            void setFilters({ workspace: v === ALL ? null : v });
-          }}
-        >
-          <SelectTrigger size="sm" className="w-40" aria-label="Brand">
-            <SelectValue>
-              {(value) =>
-                value && value !== ALL
-                  ? (brandName.get(value) ?? "All brands")
-                  : "All brands"
-              }
-            </SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ALL}>All brands</SelectItem>
-            {brands.map((brand) => (
-              <SelectItem key={brand.id} value={brand.id}>
-                {brand.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      )}
+      <Select
+        value={filters.workspace ?? ALL}
+        onValueChange={(value) => {
+          const v = value ?? ALL;
+          void setFilters({ workspace: v === ALL ? null : v });
+        }}
+      >
+        <SelectTrigger size="sm" className="w-40" aria-label="Brand">
+          <SelectValue>
+            {(value) =>
+              value && value !== ALL
+                ? (brandName.get(value) ?? "All brands")
+                : "All brands"
+            }
+          </SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ALL}>All brands</SelectItem>
+          {brands.map((brand) => (
+            <SelectItem key={brand.id} value={brand.id}>
+              {brand.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
 
       <Select
         value={filters.status}

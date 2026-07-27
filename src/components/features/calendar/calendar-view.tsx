@@ -222,7 +222,6 @@ export function CalendarView({
         view={nav.view}
         anchor={anchor}
         timezoneHint={timezoneHint}
-        composerHref={focusedBrand ? `/brands/${focusedBrand}/composer` : null}
         onShift={(delta) =>
           void setNav({ date: shiftAnchor(nav.view, anchor, delta) })
         }

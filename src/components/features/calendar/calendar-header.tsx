@@ -2,30 +2,29 @@
 
 import { format } from "date-fns";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import Link from "next/link";
-import { Button } from "@/components/ui/button";
 import { dayToDate } from "@/lib/calendar-grid";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { CalendarView } from "./search-params";
 
 /**
  * The mockup's second header row: ‹ › nav buttons, the period label
  * ("July 2026" / a week range), the Month|Week segmented toggle and the
- * brand-timezone hint. The "New post" button renders only when a single brand
- * is in focus (the composer is brand-scoped).
+ * brand-timezone hint. Deliberate mockup deviation: no "New post" button —
+ * the composer is brand-scoped and this surface spans brands, so which brand
+ * a click would target is ambiguous; creation lives on the brand's
+ * Posts/Composer pages (founder call, 2026-07-27).
  */
 export function CalendarHeader({
   view,
   anchor,
   timezoneHint,
-  composerHref,
   onShift,
   onViewChange,
 }: {
   view: CalendarView;
   anchor: string;
   timezoneHint: string;
-  composerHref: string | null;
   onShift: (delta: -1 | 1) => void;
   onViewChange: (view: CalendarView) => void;
 }) {
@@ -65,33 +64,22 @@ export function CalendarHeader({
         {timezoneHint}
       </span>
 
-      <div className="ml-auto flex items-center gap-2">
-        <div className="flex overflow-hidden rounded-lg border bg-card">
-          {(["month", "week"] as const).map((mode) => (
-            <button
-              key={mode}
-              type="button"
-              onClick={() => onViewChange(mode)}
-              className={cn(
-                "px-3.5 py-2 text-[12.5px] capitalize first:border-r",
-                view === mode
-                  ? "bg-primary/10 font-semibold text-primary"
-                  : "font-medium text-muted-foreground hover:bg-muted/40",
-              )}
-            >
-              {mode}
-            </button>
-          ))}
-        </div>
-        {composerHref && (
-          <Button
-            size="sm"
-            nativeButton={false}
-            render={<Link href={composerHref} />}
+      <div className="ml-auto flex overflow-hidden rounded-lg border bg-card">
+        {(["month", "week"] as const).map((mode) => (
+          <button
+            key={mode}
+            type="button"
+            onClick={() => onViewChange(mode)}
+            className={cn(
+              "px-3.5 py-2 text-[12.5px] capitalize first:border-r",
+              view === mode
+                ? "bg-primary/10 font-semibold text-primary"
+                : "font-medium text-muted-foreground hover:bg-muted/40",
+            )}
           >
-            New post
-          </Button>
-        )}
+            {mode}
+          </button>
+        ))}
       </div>
     </div>
   );
