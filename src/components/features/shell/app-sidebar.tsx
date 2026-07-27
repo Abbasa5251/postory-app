@@ -38,7 +38,6 @@ import { type BrandSummary, BrandSwitcher } from "./brand-switcher";
 /** Brand-scoped nav (mockup order). `section` is the sub-path under the brand. */
 const BRAND_NAV: { section: string; label: string; icon: LucideIcon }[] = [
   { section: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { section: "calendar", label: "Calendar", icon: Calendar },
   { section: "posts", label: "Posts", icon: FileText },
   { section: "composer", label: "Composer", icon: PenSquare },
   { section: "analytics", label: "Analytics", icon: BarChart3 },
@@ -123,33 +122,49 @@ export function AppSidebar({
           </SidebarGroup>
         )}
 
+        <SidebarSeparator />
+
+        {/* Cross-brand surfaces — not brand-scoped, so they live outside
+            BRAND_NAV. The F2 calendar is visible to every role (brand
+            visibility is scoped server-side); Approvals (E2) stays limited to
+            the post:approve roles. */}
+        <SidebarGroup>
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                isActive={pathname === "/calendar"}
+                tooltip="Calendar"
+                render={<Link href="/calendar" />}
+              >
+                <Calendar />
+                <span>Calendar</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+            {(role === "owner" || role === "admin" || role === "approver") && (
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  isActive={pathname.startsWith("/approvals")}
+                  tooltip="Approvals"
+                  render={<Link href="/approvals" />}
+                >
+                  <CheckCircle2 />
+                  <span>Approvals</span>
+                </SidebarMenuButton>
+                {approvalsCount > 0 && (
+                  // Amber "pending" pill to match the postory-design nav badge
+                  // (same status-pending tokens as the review-queue pills, §4).
+                  <SidebarMenuBadge className="rounded-full bg-status-pending font-bold text-status-pending-foreground">
+                    {approvalsCount}
+                  </SidebarMenuBadge>
+                )}
+              </SidebarMenuItem>
+            )}
+          </SidebarMenu>
+        </SidebarGroup>
+
         {(role === "owner" || role === "admin" || role === "approver") && (
           <>
             <SidebarSeparator />
-
-            {/* Cross-brand reviewer surface (E2) — not brand-scoped, so it lives
-                outside BRAND_NAV; limited to the post:approve roles. */}
-            <SidebarGroup>
-              <SidebarMenu>
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    isActive={pathname.startsWith("/approvals")}
-                    tooltip="Approvals"
-                    render={<Link href="/approvals" />}
-                  >
-                    <CheckCircle2 />
-                    <span>Approvals</span>
-                  </SidebarMenuButton>
-                  {approvalsCount > 0 && (
-                    // Amber "pending" pill to match the postory-design nav badge
-                    // (same status-pending tokens as the review-queue pills, §4).
-                    <SidebarMenuBadge className="rounded-full bg-status-pending font-bold text-status-pending-foreground">
-                      {approvalsCount}
-                    </SidebarMenuBadge>
-                  )}
-                </SidebarMenuItem>
-              </SidebarMenu>
-            </SidebarGroup>
 
             <SidebarGroup>
               <SidebarGroupLabel>Agency</SidebarGroupLabel>

@@ -26,9 +26,8 @@ const { getSystemCtx, getPostForSchedule, updatePost } = vi.hoisted(() => ({
 vi.mock("@/server/auth/context", () => ({ getSystemCtx }));
 vi.mock("@/server/dal/posts", () => ({ getPostForSchedule }));
 vi.mock("@/server/services/zernio", async () => {
-  const { ZernioError: RealZernioError } = await import(
-    "@/server/services/zernio/errors"
-  );
+  const { ZernioError: RealZernioError } =
+    await import("@/server/services/zernio/errors");
   return { updatePost, ZernioError: RealZernioError };
 });
 vi.mock("@/server/services/observability", () => ({

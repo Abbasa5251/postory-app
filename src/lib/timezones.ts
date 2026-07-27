@@ -48,7 +48,14 @@ export function isValidTimeZone(tz: unknown): tz is string {
  */
 function zoneOffsetMs(instant: Date, tz: string): number {
   const w = wallClockParts(instant, tz);
-  const wallAsUtc = Date.UTC(w.year, w.month - 1, w.day, w.hour, w.minute, w.second);
+  const wallAsUtc = Date.UTC(
+    w.year,
+    w.month - 1,
+    w.day,
+    w.hour,
+    w.minute,
+    w.second,
+  );
   return wallAsUtc - instant.getTime();
 }
 
@@ -60,7 +67,14 @@ function zoneOffsetMs(instant: Date, tz: string): number {
 function wallClockParts(
   instant: Date,
   tz: string,
-): { year: number; month: number; day: number; hour: number; minute: number; second: number } {
+): {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+} {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: tz,
     hour12: false,

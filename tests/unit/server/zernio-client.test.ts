@@ -212,7 +212,10 @@ describe("updatePost (F2 reschedule)", () => {
 
   it("PUTs /posts/{id} with exactly the partial schedule body; returns post.status", async () => {
     fetchMock.mockResolvedValue(
-      jsonResponse({ message: "ok", post: { _id: "zp_1", status: "scheduled" } }),
+      jsonResponse({
+        message: "ok",
+        post: { _id: "zp_1", status: "scheduled" },
+      }),
     );
     const result = await updatePost("zp_1", input);
     expect(result).toEqual({ status: "scheduled" });

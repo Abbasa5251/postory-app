@@ -92,8 +92,7 @@ describe("visibleRangeUtc", () => {
     expect(rangeStartUtc.toISOString()).toBe("2026-07-25T10:00:00.000Z");
     expect(rangeEndUtc.toISOString()).toBe("2026-09-06T14:00:00.000Z");
     // 42 cells + 28h padding stays well inside listPostsForCalendar's 70-day cap.
-    const days =
-      (rangeEndUtc.getTime() - rangeStartUtc.getTime()) / 86_400_000;
+    const days = (rangeEndUtc.getTime() - rangeStartUtc.getTime()) / 86_400_000;
     expect(days).toBeLessThan(70);
   });
 });
