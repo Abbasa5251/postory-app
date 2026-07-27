@@ -118,14 +118,12 @@ test.describe("composer (Epic C)", () => {
       .toBe("IN_REVIEW");
   });
 
-  // KNOWN BUG (found by this suite, left for a fix PR — no drive-by fixes in a
-  // test task): submitting a NEVER-SAVED draft hangs on "Submitting…" forever.
-  // submit() chains saveDraft → rememberNewDraft (history.replaceState) →
-  // submitPost, and the second action's POST never dispatches — the router's
-  // action queue deadlocks behind the replaceState + the saveDraft
-  // revalidatePath refresh of the current route. Submitting a post that
-  // already has ?post=<id> in the URL (no replaceState) works, see above.
-  test.fixme("submits a brand-new unsaved draft for approval → IN_REVIEW", async ({
+  // Regression test for the P0 never-saved-draft submit hang: a
+  // history.replaceState between the two awaited submit actions was
+  // intercepted as a router ACTION_RESTORE, discarding the still-settling
+  // saveDraft action and wedging the queue so submitPost never dispatched.
+  // The fix defers the ?post= URL rewrite to submit's failure paths.
+  test("submits a brand-new unsaved draft for approval → IN_REVIEW", async ({
     context,
     page,
   }) => {
@@ -142,6 +140,9 @@ test.describe("composer (Epic C)", () => {
     await expect(page.getByText("Submitted for approval.")).toBeVisible({
       timeout: 15_000,
     });
+    // E2: submit routes to the cross-brand review queue…
+    await expect(page).toHaveURL(/\/approvals/);
+    // …and the just-created post is IN_REVIEW in the DB.
     await expect
       .poll(async () => {
         const rows = await seed!.query<{ status: string }>(

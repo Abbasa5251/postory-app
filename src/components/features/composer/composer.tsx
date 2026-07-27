@@ -119,8 +119,8 @@ export function Composer({
 
   // Remember a freshly-created draft's id: reflect it in the URL so a refresh
   // keeps editing this draft (no server round-trip that would reset the
-  // in-progress form). Shared by save + submit so a submit-after-create failure
-  // still leaves the new draft addressable.
+  // in-progress form). Save-draft path only — submit() defers its URL rewrite
+  // to the failure branches (see the note inside submit()).
   function rememberNewDraft(id: string) {
     if (postId) return;
     setPostId(id);
@@ -257,10 +257,31 @@ export function Composer({
    * CHANGES_REQUESTED post reverts to DRAFT on this save, §5), then runs the
    * DRAFT → IN_REVIEW transition and routes to the approvals queue. Two
    * sequential actions — the composer only edits DRAFT/CHANGES_REQUESTED, so
-   * the save always lands on a submittable DRAFT.
+   * the save always lands on a submittable DRAFT. A submit-after-create
+   * failure reflects the new draft's id in the URL — but only AFTER both
+   * actions have settled (see keepDraftAddressable).
    */
   async function submit() {
     setSubmitting(true);
+    // Render-time value: whether this submit is what creates the draft
+    // (setPostId below doesn't change `postId` within this closure).
+    const isNewDraft = !postId;
+    let savedId: string | undefined;
+    // If the submit fails after the save created a draft, reflect it in the
+    // URL so a refresh keeps editing it (?post=id). Deferred to the failure
+    // branches: a history.replaceState BETWEEN the two awaited actions is
+    // intercepted by the App Router as an ACTION_RESTORE, which discards the
+    // still-settling saveDraft action (it carries the revalidatePath refresh
+    // of this route) without resolving it — the action queue wedges and
+    // submitPost's POST never dispatches (the P0 never-saved-draft hang). By
+    // the failure branches both actions have settled, the same timing as the
+    // Save-draft path. On success the URL never needs ?post= — we leave the
+    // composer, which would 404 on a now-IN_REVIEW post anyway (§3 E4).
+    function keepDraftAddressable() {
+      if (isNewDraft && savedId) {
+        window.history.replaceState(null, "", `?post=${savedId}`);
+      }
+    }
     try {
       const saved = await saveDraft({
         brandId,
@@ -271,13 +292,14 @@ export function Composer({
         toast.error(saved.error.message);
         return;
       }
-      const id = saved.data.id;
-      // Make the new draft addressable BEFORE submitting, so a submit failure
-      // still leaves it recoverable on refresh (?post=id).
-      rememberNewDraft(id);
-      const submitted = await submitPost({ postId: id });
+      savedId = saved.data.id;
+      // State only, no history touch (see above) — a retry after a submit
+      // failure must update this draft, not create a duplicate.
+      setPostId(savedId);
+      const submitted = await submitPost({ postId: savedId });
       if (!submitted.ok) {
         toast.error(submitted.error.message);
+        keepDraftAddressable();
         return;
       }
       toast.success("Submitted for approval.");
@@ -285,6 +307,7 @@ export function Composer({
       router.push("/approvals");
     } catch {
       toast.error("Something went wrong. Please try again.");
+      keepDraftAddressable();
     } finally {
       setSubmitting(false);
     }
