@@ -9,6 +9,7 @@ import {
   normalizeAccount,
   normalizePostCreate,
   postCreateResponseSchema,
+  postUpdateResponseSchema,
   profileCreateResponseSchema,
   type AccountHealthEntry,
   type NormalizedAccount,
@@ -295,6 +296,37 @@ function existingPostIdFrom(body: unknown): string | undefined {
   if (typeof details !== "object" || details === null) return undefined;
   const id = (details as { existingPostId?: unknown }).existingPostId;
   return typeof id === "string" && id.length > 0 ? id : undefined;
+}
+
+export type UpdatePostInput = {
+  /**
+   * The new absolute publish instant as an ISO-8601 UTC string — same
+   * semantics (and the same §3 VERIFY caveat) as `CreatePostInput.scheduledFor`.
+   */
+  scheduledFor: string;
+  /** The brand's IANA zone, sent alongside the absolute instant (metadata). */
+  timezone: string;
+};
+
+/**
+ * Reschedule an existing Zernio post (F2 calendar drag): PUT with a partial
+ * body — the spec applies only the fields sent, so content/platforms/accounts
+ * are untouched and only the schedule moves. Naturally idempotent (same
+ * absolute values → same result); `x-request-id` is documented for POST /posts
+ * only, so no idempotency header is sent. Deliberately does NOT swallow 404
+ * (unlike `deletePost`): a missing Zernio post mid-reschedule IS drift — the
+ * job must see it and classify (404/400 → non-retryable).
+ */
+export async function updatePost(
+  zernioPostId: string,
+  input: UpdatePostInput,
+): Promise<{ status?: string }> {
+  const raw = await request(
+    `/posts/${encodeURIComponent(zernioPostId)}`,
+    postUpdateResponseSchema,
+    { method: "PUT", body: input },
+  );
+  return { status: raw.post?.status };
 }
 
 /**

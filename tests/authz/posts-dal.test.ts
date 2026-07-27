@@ -7,9 +7,11 @@ import {
   getPostForSchedule,
   listPostPlatformTargets,
   listPostsForBrand,
+  listPostsForCalendar,
   listPostsForReview,
   persistZernioPostId,
   requestChanges,
+  reschedulePost,
   revertSchedule,
   schedulePost,
   submitPost,
@@ -809,6 +811,237 @@ describe("listPostPlatformTargets — org-scoped join for the publish job (F1)",
     const joinCond = renderedSql(chain.innerJoin.mock.calls[0]![1] as SQL);
     expect(joinCond.sql).toContain("org_id");
     expect(joinCond.params).toContain("org_1");
+  });
+});
+
+describe("listPostsForCalendar — cross-brand scheduled reader (F2)", () => {
+  const range = {
+    rangeStartUtc: new Date("2026-07-01T00:00:00.000Z"),
+    rangeEndUtc: new Date("2026-08-15T00:00:00.000Z"),
+  };
+
+  it("scopes to org_id + the brand allowlist + the UTC range + calendar statuses", async () => {
+    const chain = makeSelectChain(select, []);
+    await listPostsForCalendar(adminCtx, { brandIds: ["brand_1"], ...range });
+    const { sql, params } = renderedWhere(chain);
+    expect(sql).toContain("org_id");
+    expect(params).toContain("org_1");
+    expect(params).toContain("brand_1");
+    expect(params).not.toContain("brand_2");
+    // Range predicates + the scheduled_for NOT NULL guard are structural.
+    // (The driver maps Date params — compare on ISO text.)
+    expect(sql).toContain("is not null");
+    const paramStrings = params.map((p) =>
+      p instanceof Date ? p.toISOString() : String(p),
+    );
+    expect(paramStrings).toContain(range.rangeStartUtc.toISOString());
+    expect(paramStrings).toContain(range.rangeEndUtc.toISOString());
+    // All four calendar statuses by default; never DRAFT/IN_REVIEW.
+    for (const s of ["SCHEDULED", "PUBLISHING", "PUBLISHED", "FAILED"]) {
+      expect(params).toContain(s);
+    }
+    expect(params).not.toContain("DRAFT");
+  });
+
+  it("an empty allowlist yields no rows, still org-scoped", async () => {
+    const chain = makeSelectChain(select, []);
+    const result = await listPostsForCalendar(adminCtx, {
+      brandIds: [],
+      ...range,
+    });
+    expect(result).toEqual([]);
+    expect(renderedWhere(chain).sql).toContain("org_id");
+  });
+
+  it("a smuggled non-calendar status is dropped, never widening the read", async () => {
+    const chain = makeSelectChain(select, []);
+    await listPostsForCalendar(adminCtx, {
+      brandIds: ["brand_1"],
+      ...range,
+      statuses: ["DRAFT" as never, "SCHEDULED"],
+    });
+    const { params } = renderedWhere(chain);
+    expect(params).toContain("SCHEDULED");
+    expect(params).not.toContain("DRAFT");
+  });
+
+  it("the brand join is org-scoped (no cross-org brand-name/tz leak)", async () => {
+    const chain = makeSelectChain(select, []);
+    await listPostsForCalendar(adminCtx, { brandIds: ["brand_1"], ...range });
+    const joinCond = renderedSql(chain.innerJoin.mock.calls[0]![1] as SQL);
+    expect(joinCond.sql).toContain("org_id");
+    expect(joinCond.params).toContain("org_1");
+  });
+
+  it("creator defense-in-depth: brandScope renders the creator's assignments", async () => {
+    const chain = makeSelectChain(select, []);
+    // creatorCtx is assigned brand_1 only; a stale brand_2 in the allowlist
+    // must ALSO be constrained by the brandScope predicate.
+    await listPostsForCalendar(memberCtx(), {
+      brandIds: ["brand_1", "brand_2"],
+      ...range,
+    });
+    const { sql } = renderedWhere(chain);
+    // Two brand_id predicates: the allowlist AND the ctx brandScope backstop.
+    expect(sql.match(/brand_id/g)!.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("rejects an inverted or oversized range before any query", async () => {
+    await expect(
+      listPostsForCalendar(adminCtx, {
+        brandIds: ["brand_1"],
+        rangeStartUtc: new Date("2026-08-01T00:00:00.000Z"),
+        rangeEndUtc: new Date("2026-07-01T00:00:00.000Z"),
+      }),
+    ).rejects.toBeInstanceOf(RangeError);
+    await expect(
+      listPostsForCalendar(adminCtx, {
+        brandIds: ["brand_1"],
+        rangeStartUtc: new Date("2026-01-01T00:00:00.000Z"),
+        rangeEndUtc: new Date("2026-12-01T00:00:00.000Z"),
+      }),
+    ).rejects.toBeInstanceOf(RangeError);
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it("the platform filter keeps only posts targeting that platform", async () => {
+    const calRow = (id: string, platform: "instagram" | "facebook") => ({
+      id,
+      brandId: "brand_1",
+      brandName: "Brand One",
+      brandTimezone: "UTC",
+      status: "SCHEDULED",
+      scheduledFor: new Date("2026-07-10T09:00:00.000Z"),
+      scheduledTz: "UTC",
+      content: {
+        targets: [platform],
+        variants: { [platform]: { caption: "c" } },
+      },
+    });
+    makeSelectChain(select, [
+      calRow("p_ig", "instagram"),
+      calRow("p_fb", "facebook"),
+    ]);
+    const result = await listPostsForCalendar(adminCtx, {
+      brandIds: ["brand_1"],
+      ...range,
+      platform: "facebook",
+    });
+    expect(result.map((r) => r.id)).toEqual(["p_fb"]);
+  });
+});
+
+describe("reschedulePost — SCHEDULED self-edge, moves the instant (F2)", () => {
+  const SCHEDULED_ROW = {
+    ...POST_ROW,
+    status: "SCHEDULED",
+    scheduledFor: new Date("2026-08-01T16:00:00.000Z"),
+    scheduledTz: "America/Los_Angeles",
+  };
+
+  it("CAS-updates org-scoped on SCHEDULED, audits post.reschedule with from/to", async () => {
+    makeSelectChain(select, [SCHEDULED_ROW]);
+    const upd = captureUpdate(update, [{ id: "post_1" }]);
+    const inserts = captureInserts(insert);
+    makeBatch(batch);
+
+    const to = new Date("2026-08-03T14:00:00.000Z");
+    const result = await reschedulePost(adminCtx, {
+      postId: "post_1",
+      scheduledForUtc: to,
+      tz: "America/Los_Angeles",
+    });
+    expect(result).toEqual({ id: "post_1", status: "SCHEDULED" });
+
+    const wrote = renderedSql(upd.where!);
+    expect(wrote.sql).toContain("org_id");
+    expect(wrote.params).toContain("org_1");
+    // CAS on SCHEDULED: a post that left SCHEDULED can't be restamped.
+    expect(wrote.params).toContain("SCHEDULED");
+    expect(type(upd.set).scheduledFor).toBe(to);
+    expect(type(upd.set).scheduledTz).toBe("America/Los_Angeles");
+    // Only the instant moves — never the status or the Zernio id.
+    expect(type(upd.set).status).toBeUndefined();
+    expect(type(upd.set).zernioPostId).toBeUndefined();
+
+    const audit = inserts.find(
+      (c) => type(c.values).action === "post.reschedule",
+    );
+    expect(type(audit!.values).orgId).toBe("org_1");
+    const metadata = type(audit!.values).metadata as Record<string, unknown>;
+    expect(metadata.from).toBe("2026-08-01T16:00:00.000Z");
+    expect(metadata.to).toBe("2026-08-03T14:00:00.000Z");
+  });
+
+  it("post_platforms rows are untouched (no insert/delete besides the audit)", async () => {
+    makeSelectChain(select, [SCHEDULED_ROW]);
+    captureUpdate(update, [{ id: "post_1" }]);
+    const inserts = captureInserts(insert);
+    makeBatch(batch);
+    await reschedulePost(adminCtx, {
+      postId: "post_1",
+      scheduledForUtc: new Date("2026-08-03T14:00:00.000Z"),
+      tz: "UTC",
+    });
+    expect(del).not.toHaveBeenCalled();
+    // The only insert in the batch is the audit row.
+    expect(inserts).toHaveLength(1);
+    expect(type(inserts[0]!.values).action).toBe("post.reschedule");
+  });
+
+  it("rejects rescheduling a non-SCHEDULED post (TransitionError), no write", async () => {
+    makeSelectChain(select, [{ ...POST_ROW, status: "APPROVED" }]);
+    captureUpdate(update, [{ id: "post_1" }]);
+    makeBatch(batch);
+    await expect(
+      reschedulePost(adminCtx, {
+        postId: "post_1",
+        scheduledForUtc: new Date(),
+        tz: "UTC",
+      }),
+    ).rejects.toMatchObject({ code: "TRANSITION" });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("404s a cross-org / nonexistent post before any write", async () => {
+    makeSelectChain(select, []);
+    makeBatch(batch);
+    await expect(
+      reschedulePost(adminCtx, {
+        postId: "post_x",
+        scheduledForUtc: new Date(),
+        tz: "UTC",
+      }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("throws TransitionError when the CAS matches 0 rows (raced unschedule)", async () => {
+    makeSelectChain(select, [SCHEDULED_ROW]);
+    captureUpdate(update, []); // left SCHEDULED between read and commit
+    captureInserts(insert);
+    makeBatch(batch);
+    await expect(
+      reschedulePost(adminCtx, {
+        postId: "post_1",
+        scheduledForUtc: new Date("2026-08-03T14:00:00.000Z"),
+        tz: "UTC",
+      }),
+    ).rejects.toMatchObject({ code: "TRANSITION" });
+  });
+
+  it("creator on an unassigned brand is refused before any write", async () => {
+    makeSelectChain(select, [{ ...SCHEDULED_ROW, brandId: "brand_2" }]);
+    captureUpdate(update, [{ id: "post_1" }]);
+    makeBatch(batch);
+    await expect(
+      reschedulePost(memberCtx(), {
+        postId: "post_1",
+        scheduledForUtc: new Date(),
+        tz: "UTC",
+      }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    expect(update).not.toHaveBeenCalled();
   });
 });
 

@@ -103,6 +103,27 @@ export const postUnscheduleRequestedEvent = eventType(
 );
 
 /**
+ * Post rescheduled (F2 calendar drag, SCHEDULED self-edge). Emitted best-effort
+ * by the reschedule action AFTER the DB commit. `scheduledFor`/
+ * `previousScheduledFor` are context for logs/failure triage ONLY — the job
+ * PUTs the post's CURRENT DB `scheduled_for` at run time, so overlapping drags
+ * converge on last-write-wins regardless of event ordering.
+ */
+export const postRescheduleRequestedEvent = eventType(
+  "post/reschedule.requested",
+  {
+    schema: z.object({
+      orgId: z.string(),
+      brandId: z.string(),
+      postId: z.string(),
+      scheduledFor: z.string(),
+      previousScheduledFor: z.string().nullable(),
+      tz: z.string(),
+    }),
+  },
+);
+
+/**
  * Already-normalized brand voice (B2) shared by the copy + adapt events — a
  * transform-free mirror of VoiceProfile so the Inngest schema (no transforms
  * allowed) accepts it. The action validates the stored jsonb before sending.

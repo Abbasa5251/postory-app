@@ -1,5 +1,15 @@
 import "server-only";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  lt,
+  sql,
+} from "drizzle-orm";
 import { db } from "@/db/db";
 import { member, user } from "@/db/schemas/auth";
 import { brands, socialAccounts } from "@/db/schemas/brands";
@@ -276,6 +286,8 @@ type PostForTransition = {
   status: PostStatus;
   currentVersionId: string | null;
   createdBy: string | null;
+  scheduledFor: Date | null;
+  scheduledTz: string | null;
 };
 
 async function getPostForTransition(
@@ -289,6 +301,8 @@ async function getPostForTransition(
       status: posts.status,
       currentVersionId: posts.currentVersionId,
       createdBy: posts.createdBy,
+      scheduledFor: posts.scheduledFor,
+      scheduledTz: posts.scheduledTz,
     })
     .from(posts)
     .where(and(orgScope(ctx, posts), eq(posts.id, postId)))
@@ -797,6 +811,191 @@ export async function listPostsForBrand(
     createdAt: r.createdAt,
     createdByName: r.createdByName,
   }));
+}
+
+/**
+ * The statuses that carry a meaningful `scheduled_for` and belong on the F2
+ * calendar. Today only SCHEDULED occurs in practice; PUBLISHING/PUBLISHED/
+ * FAILED are included from day one so F3's webhook-owned statuses render with
+ * their PRD-required colors the moment they exist. (F3 constraint: the webhook
+ * processor must NOT clear `scheduled_for` when setting terminal statuses.)
+ */
+export const CALENDAR_STATUSES = [
+  "SCHEDULED",
+  "PUBLISHING",
+  "PUBLISHED",
+  "FAILED",
+] as const satisfies readonly PostStatus[];
+
+/** ~6 grid weeks + cross-tz padding; anything larger is a caller bug. */
+const CALENDAR_MAX_RANGE_MS = 70 * 24 * 60 * 60 * 1000;
+
+export type CalendarPost = {
+  id: string;
+  brandId: string;
+  brandName: string;
+  /**
+   * The brand's CURRENT IANA zone — the calendar buckets by this (not the
+   * `scheduledTz` snapshot) so what the grid shows and what a drag re-derives
+   * against the brand's stored tz always agree.
+   */
+  brandTimezone: string;
+  status: PostStatus;
+  scheduledFor: Date;
+  scheduledTz: string | null;
+  content: PostContent | null;
+};
+
+export type CalendarFilter = {
+  /**
+   * Explicit brand-id allowlist (the /calendar page resolves the member's
+   * `brand_members` assignments, the E2 visibility rule). Empty → no rows.
+   */
+  brandIds: string[];
+  /** UTC range, start inclusive / end exclusive — the visible grid ± padding. */
+  rangeStartUtc: Date;
+  rangeEndUtc: Date;
+  /** Narrows WITHIN CALENDAR_STATUSES; anything outside is silently dropped. */
+  statuses?: PostStatus[];
+  /** Optional target-platform filter (matched against content.targets). */
+  platform?: Platform;
+};
+
+/**
+ * Scheduled-ish posts in a UTC range for the F2 calendar, across an explicit
+ * brand allowlist (same scoping shape as listPostsForReview: orgScope +
+ * allowlist + brandScope defense-in-depth; org-scoped brand join for
+ * name/timezone). Rides posts_org_scheduled_idx.
+ */
+export async function listPostsForCalendar(
+  ctx: AuthCtx,
+  filter: CalendarFilter,
+): Promise<CalendarPost[]> {
+  if (filter.rangeEndUtc.getTime() <= filter.rangeStartUtc.getTime()) {
+    throw new RangeError("Calendar range end must be after its start.");
+  }
+  if (
+    filter.rangeEndUtc.getTime() - filter.rangeStartUtc.getTime() >
+    CALENDAR_MAX_RANGE_MS
+  ) {
+    throw new RangeError("Calendar range exceeds the maximum span.");
+  }
+  // A hostile/buggy status list can only narrow, never widen: intersect with
+  // CALENDAR_STATUSES (empty intersection → inArray(col, []) → SQL false).
+  const statuses = (filter.statuses ?? CALENDAR_STATUSES).filter((s) =>
+    (CALENDAR_STATUSES as readonly PostStatus[]).includes(s),
+  );
+  const rows = await db
+    .select({
+      id: posts.id,
+      brandId: posts.brandId,
+      brandName: brands.name,
+      brandTimezone: brands.timezone,
+      status: posts.status,
+      scheduledFor: posts.scheduledFor,
+      scheduledTz: posts.scheduledTz,
+      content: postVersions.content,
+    })
+    .from(posts)
+    .innerJoin(brands, and(orgScope(ctx, brands), eq(brands.id, posts.brandId)))
+    .leftJoin(
+      postVersions,
+      and(
+        orgScope(ctx, postVersions),
+        eq(postVersions.id, posts.currentVersionId),
+      ),
+    )
+    .where(
+      and(
+        orgScope(ctx, posts),
+        inArray(posts.brandId, filter.brandIds),
+        // Defense-in-depth (§6.4): a creator can never see a brand outside
+        // their assignments even if a stale id slips into the allowlist.
+        brandScope(ctx, posts.brandId),
+        isNotNull(posts.scheduledFor),
+        gte(posts.scheduledFor, filter.rangeStartUtc),
+        lt(posts.scheduledFor, filter.rangeEndUtc),
+        inArray(posts.status, statuses),
+      ),
+    )
+    .orderBy(asc(posts.scheduledFor));
+  return (
+    rows
+      .map((r) => ({
+        id: r.id,
+        brandId: r.brandId,
+        brandName: r.brandName,
+        brandTimezone: r.brandTimezone,
+        // Cast: the posts_status_check CHECK guarantees a PostStatus token.
+        status: r.status as PostStatus,
+        // Non-null by the isNotNull predicate above.
+        scheduledFor: r.scheduledFor as Date,
+        scheduledTz: r.scheduledTz,
+        content: r.content == null ? null : parsePostContent(r.content),
+      }))
+      // Platform filter in JS — content.targets lives in the parsed JSONB
+      // (listPostsForReview precedent).
+      .filter(
+        (r) =>
+          filter.platform === undefined ||
+          (r.content?.targets.includes(filter.platform) ?? false),
+      )
+  );
+}
+
+/**
+ * Reschedule a SCHEDULED post (F2 calendar drag): moves `scheduled_for`/
+ * `scheduled_tz` under a CAS on `status='SCHEDULED'`, atomic with its audit
+ * row. `post_platforms` rows are NOT touched — the target accounts don't
+ * change, only the instant. The Zernio-side PUT runs in the reschedule job
+ * (ADR-003), which reads current DB state at run time.
+ *
+ * §13 hotspot: post state-machine transition + a scoping-sensitive write.
+ */
+export async function reschedulePost(
+  ctx: AuthCtx,
+  input: { postId: string; scheduledForUtc: Date; tz: string },
+): Promise<{ id: string; status: PostStatus }> {
+  const post = await getPostForTransition(ctx, input.postId);
+  const next = transition(post.status, "reschedule");
+  const [updated] = await db.batch([
+    db
+      .update(posts)
+      .set({
+        scheduledFor: input.scheduledForUtc,
+        scheduledTz: input.tz,
+      })
+      // CAS on SCHEDULED: a raced unschedule/edit (or, post-F3, a publish
+      // start) between the scoped read and this commit matches 0 rows — a
+      // drag can never restamp a schedule onto a post that left SCHEDULED.
+      .where(
+        and(
+          orgScope(ctx, posts),
+          eq(posts.id, input.postId),
+          eq(posts.status, "SCHEDULED"),
+        ),
+      )
+      .returning({ id: posts.id }),
+    buildAuditInsert(ctx, {
+      action: "post.reschedule",
+      entityType: "post",
+      entityId: input.postId,
+      metadata: {
+        from: post.scheduledFor?.toISOString() ?? null,
+        to: input.scheduledForUtc.toISOString(),
+        fromTz: post.scheduledTz,
+        tz: input.tz,
+      },
+    }),
+  ]);
+  // 0 rows → the post left SCHEDULED under us — a transition failure, not a
+  // not-found (the post exists; schedulePost precedent).
+  if (updated.length === 0) {
+    throw new TransitionError(
+      "This post changed before it could be rescheduled. Refresh and try again.",
+    );
+  }
+  return { id: input.postId, status: next };
 }
 
 /**

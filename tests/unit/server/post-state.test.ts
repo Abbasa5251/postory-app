@@ -117,6 +117,23 @@ describe("transition — Epic F scheduling edges (F1)", () => {
     }
   });
 
+  it("SCHEDULED → reschedule → SCHEDULED (F2 drag: the instant moves, the status doesn't)", () => {
+    expect(transition("SCHEDULED", "reschedule")).toBe("SCHEDULED");
+  });
+
+  it("reschedule is only legal from SCHEDULED", () => {
+    for (const status of POST_STATUSES) {
+      if (status === "SCHEDULED") continue;
+      expect(() => transition(status, "reschedule")).toThrow(TransitionError);
+    }
+  });
+
+  it("canTransition mirrors the reschedule edge", () => {
+    for (const status of POST_STATUSES) {
+      expect(canTransition(status, "reschedule")).toBe(status === "SCHEDULED");
+    }
+  });
+
   it("PUBLISHING/PUBLISHED/FAILED are never produced by an action here (webhook-only)", () => {
     // F1 adds `schedule`/`unschedule` but the publish lifecycle stays
     // webhook-owned (§5): no action in this machine yields these.
@@ -128,6 +145,7 @@ describe("transition — Epic F scheduling edges (F1)", () => {
       "archive",
       "schedule",
       "unschedule",
+      "reschedule",
       "client_approve",
       "client_request_changes",
     ];
@@ -213,6 +231,7 @@ describe("canTransition — the non-throwing UI predicate", () => {
       "archive",
       "schedule",
       "unschedule",
+      "reschedule",
       "client_approve",
       "client_request_changes",
     ];

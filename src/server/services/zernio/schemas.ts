@@ -133,6 +133,19 @@ export const postCreateResponseSchema = z
 
 export type ZernioPostRaw = z.infer<typeof zernioPostSchema>;
 
+/**
+ * PUT /v1/posts/{postId} response (F2 reschedule), per the OpenAPI spec
+ * (v1.0.4 `PostUpdateResponse`): `{ message, post }`. Kept lenient like the
+ * create response — the DB is the source of truth (ADR-001); we only surface
+ * `post.status` for logging.
+ */
+export const postUpdateResponseSchema = z
+  .object({
+    message: z.string().optional(),
+    post: zernioPostSchema.optional(),
+  })
+  .passthrough();
+
 /** The created (or idempotently-returned) Zernio post, whichever key carried it. */
 export function normalizePostCreate(
   raw: z.infer<typeof postCreateResponseSchema>,

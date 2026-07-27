@@ -144,6 +144,15 @@ export const unschedulePostSchema = z.object({
 export type UnschedulePostInput = z.infer<typeof unschedulePostSchema>;
 
 /**
+ * Reschedule a SCHEDULED post (F2 calendar drag): the same wall-clock
+ * `{postId, date, time}` contract as `schedulePostSchema` (§4 — one schema per
+ * shape), converted against the brand's stored tz by the action. Only the
+ * instant moves; targets/accounts are untouched.
+ */
+export const reschedulePostSchema = schedulePostSchema;
+export type ReschedulePostInput = z.infer<typeof reschedulePostSchema>;
+
+/**
  * UTM tracked-link builder input (C6). Client-only — the composer's link
  * helper parses the form through this, then `buildUtmUrl` composes the URL
  * that gets inserted into the caption as plain text (no persistence of its
