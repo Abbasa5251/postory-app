@@ -89,7 +89,11 @@ export function CalendarHeader({
           ))}
         </div>
         {composerHref && (
-          <Button size="sm" render={<Link href={composerHref} />}>
+          <Button
+            size="sm"
+            nativeButton={false}
+            render={<Link href={composerHref} />}
+          >
             New post
           </Button>
         )}

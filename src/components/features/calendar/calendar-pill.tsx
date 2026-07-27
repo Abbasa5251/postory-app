@@ -62,7 +62,7 @@ export function DraggablePill({
   pending: boolean;
   onOpen: () => void;
 }) {
-  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+  const { listeners, setNodeRef, isDragging } = useDraggable({
     id: post.id,
     data: { post },
     disabled: !draggable,
@@ -82,8 +82,13 @@ export function DraggablePill({
         isDragging && "opacity-40",
         pending && "animate-pulse opacity-60",
       )}
+      // Deliberately NOT spreading useDraggable's `attributes`: this is
+      // already a native <button> (role/tabIndex covered), keyboard drag is a
+      // flagged follow-up (the dialog is the keyboard path), and the generated
+      // aria-describedby / aria-disabled break SSR hydration (module-counter
+      // ids differ server vs client) and mark non-draggable pills as disabled
+      // to AT even though click-to-preview still works.
       {...listeners}
-      {...attributes}
     >
       <PillContent post={post} showBrandDot={showBrandDot} />
     </button>
