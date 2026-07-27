@@ -6,6 +6,7 @@ import { wallTimeToUtc } from "@/lib/timezones";
 import {
   approvePostSchema,
   requestChangesSchema,
+  reschedulePostSchema,
   saveDraftSchema,
   schedulePostSchema,
   submitPostSchema,
@@ -19,6 +20,7 @@ import {
   getDraftById,
   getPostForSchedule,
   requestChanges as requestChangesDal,
+  reschedulePost as reschedulePostDal,
   revertSchedule as revertScheduleDal,
   schedulePost as schedulePostDal,
   submitPost as submitPostDal,
@@ -30,6 +32,7 @@ import { inngest } from "@/server/jobs/client";
 import {
   clientReviewEnteredEvent,
   postNotificationEvent,
+  postRescheduleRequestedEvent,
   postScheduleRequestedEvent,
   postUnscheduleRequestedEvent,
 } from "@/server/jobs/events";
@@ -283,6 +286,73 @@ export const schedulePost = withAction(
     } catch (error) {
       log.error("failed to enqueue schedule job", {
         event: "post.schedule.enqueue_failed",
+        postId: post.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return { id: result.id, status: result.status };
+  },
+);
+
+/**
+ * Reschedule a SCHEDULED post (F2 calendar drag): the instant moves, the status
+ * doesn't. Same `post:schedule` gate and wall-clock-in-brand-tz contract as
+ * schedulePost. The DB commits first (CAS'd in the DAL); the Zernio PUT runs
+ * off the request path in the reschedule job, which reads CURRENT DB state at
+ * run time so overlapping drags converge.
+ */
+export const reschedulePost = withAction(
+  reschedulePostSchema,
+  "post:schedule",
+  async (data, ctx) => {
+    // §7 step 4 — scoped fetch (cross-org / unassigned 404s here).
+    const post = await getPostForSchedule(ctx, data.postId);
+    const brand = await getBrandById(ctx, post.brandId);
+    // The new time is always read in the brand's timezone → UTC (§9).
+    const scheduledForUtc = wallTimeToUtc(data.date, data.time, brand.timezone);
+    if (scheduledForUtc.getTime() <= Date.now()) {
+      throw new SchedulingError("Pick a time in the future.");
+    }
+    // No-op drag (dropped back on its own slot): nothing to write, audit, or
+    // sync — and the only genuine "duplicate submit" this action can see.
+    if (post.scheduledFor?.getTime() === scheduledForUtc.getTime()) {
+      return { id: post.id, status: post.status };
+    }
+
+    const result = await reschedulePostDal(ctx, {
+      postId: data.postId,
+      scheduledForUtc,
+      tz: brand.timezone,
+    });
+
+    revalidatePostSurfaces(post.brandId);
+    // Best-effort enqueue: a failed send never rolls back the committed move —
+    // F4's sweep is the backstop. The id is deliberately UNIQUE PER SEND (a
+    // Date.now() suffix), NOT a dedupe key like post:schedule's: a
+    // T1→T2→T1 drag cycle within Inngest's 24h window would collide on
+    // `postId:instant` and silently drop the third sync (Zernio stuck at T2
+    // while the DB says T1). The job is convergent (PUTs current DB state), so
+    // a duplicate run is harmless while a dropped one is drift; the no-op
+    // guard above already absorbs true double-fires.
+    try {
+      await inngest.send(
+        postRescheduleRequestedEvent.create(
+          {
+            orgId: ctx.orgId,
+            brandId: post.brandId,
+            postId: post.id,
+            scheduledFor: scheduledForUtc.toISOString(),
+            previousScheduledFor: post.scheduledFor?.toISOString() ?? null,
+            tz: brand.timezone,
+          },
+          {
+            id: `post:reschedule:${post.id}:${scheduledForUtc.getTime()}:${Date.now()}`,
+          },
+        ),
+      );
+    } catch (error) {
+      log.error("failed to enqueue reschedule job", {
+        event: "post.reschedule.enqueue_failed",
         postId: post.id,
         error: error instanceof Error ? error.message : String(error),
       });

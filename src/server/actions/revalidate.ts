@@ -12,4 +12,6 @@ export function revalidatePostSurfaces(brandId: string): void {
   revalidatePath(`/brands/${brandId}/composer`);
   revalidatePath(`/brands/${brandId}/posts`);
   revalidatePath("/approvals");
+  // F2: every transition above can move/add/remove a calendar pill.
+  revalidatePath("/calendar");
 }
