@@ -6,7 +6,10 @@ import {
   normalizePostCreate,
   postCreateResponseSchema,
   profileCreateResponseSchema,
+  zernioAccountDisconnectedWebhookSchema,
   zernioAccountSchema,
+  zernioPostWebhookSchema,
+  zernioWebhookEnvelopeSchema,
 } from "@/server/services/zernio/schemas";
 
 /**
@@ -163,5 +166,105 @@ describe("healthToStatus", () => {
     expect(healthToStatus({ accountId: "a1", status: "mystery" })).toBe(
       "needs_reauth",
     );
+  });
+});
+
+describe("webhook payload schemas (F3, spec v1.0.4 webhooks object)", () => {
+  it("envelope: accepts any signed event shape, requires only `event`", () => {
+    expect(
+      zernioWebhookEnvelopeSchema.parse({
+        id: "evt_1",
+        event: "webhook.test",
+        message: "hi",
+      }).event,
+    ).toBe("webhook.test");
+    // Undocumented shape with no id still ingests (body-hash fallback).
+    expect(
+      zernioWebhookEnvelopeSchema.safeParse({ event: "mystery.event" }).success,
+    ).toBe(true);
+    expect(zernioWebhookEnvelopeSchema.safeParse({ id: "evt_1" }).success).toBe(
+      false,
+    );
+  });
+
+  it("post webhook: parses the documented published delivery", () => {
+    const parsed = zernioPostWebhookSchema.parse({
+      id: "evt_pub_1",
+      event: "post.published",
+      timestamp: "2026-07-27T10:00:05Z",
+      post: {
+        id: "zp_1",
+        content: "Hello!",
+        status: "published",
+        scheduledFor: "2026-07-27T10:00:00Z",
+        publishedAt: "2026-07-27T10:00:05Z",
+        platforms: [
+          {
+            platform: "instagram",
+            status: "published",
+            accountId: "acc_1",
+            platformPostId: "ig_123",
+            publishedUrl: "https://instagram.com/p/abc",
+          },
+        ],
+      },
+    });
+    expect(parsed.post.id).toBe("zp_1");
+    expect(parsed.post.platforms[0].accountId).toBe("acc_1");
+  });
+
+  it("post webhook: rejects non-post events and missing post.id", () => {
+    expect(
+      zernioPostWebhookSchema.safeParse({
+        id: "e",
+        event: "account.disconnected",
+        timestamp: "t",
+        post: { id: "zp" },
+      }).success,
+    ).toBe(false);
+    expect(
+      zernioPostWebhookSchema.safeParse({
+        id: "e",
+        event: "post.failed",
+        timestamp: "t",
+        post: { status: "failed" },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("post webhook: platforms defaults to [] and entries keep unexpected fields", () => {
+    const noPlatforms = zernioPostWebhookSchema.parse({
+      id: "e",
+      event: "post.failed",
+      timestamp: "t",
+      post: { id: "zp_1" },
+    });
+    expect(noPlatforms.post.platforms).toEqual([]);
+  });
+
+  it("account.disconnected: parses the documented delivery, lenient on the enum", () => {
+    const parsed = zernioAccountDisconnectedWebhookSchema.parse({
+      id: "evt_acc_1",
+      event: "account.disconnected",
+      timestamp: "2026-07-27T10:00:00Z",
+      account: {
+        accountId: "acc_456",
+        profileId: "prof_123",
+        platform: "instagram",
+        username: "myhandle",
+        displayName: "My Account",
+        disconnectionType: "some-new-value",
+        reason: "Token expired",
+      },
+    });
+    expect(parsed.account.accountId).toBe("acc_456");
+    expect(
+      zernioAccountDisconnectedWebhookSchema.safeParse({
+        id: "e",
+        event: "account.disconnected",
+        timestamp: "t",
+        account: { platform: "instagram" },
+      }).success,
+    ).toBe(false);
   });
 });

@@ -34,6 +34,13 @@ export const env = createEnv({
     // (same lazy pattern as getRedis). Required in production for account
     // connection / publishing to work.
     ZERNIO_API_KEY: z.string().min(1).optional(),
+    // Zernio webhook signing secret (F3, ADR-006) — the HMAC-SHA256 key we
+    // register with Zernio's webhook settings; /api/webhooks/zernio verifies
+    // X-Zernio-Signature against it. Optional in the schema so local/CI builds
+    // and unit suites don't need it; the verify helper throws at first use when
+    // unset (same lazy pattern as ZERNIO_API_KEY). Required in production for
+    // publish-status webhooks to be accepted.
+    ZERNIO_WEBHOOK_SECRET: z.string().min(1).optional(),
     // OpenRouter (C2+, ADR-012) — ALL AI inference (text now, images D2). One
     // workspace key. Optional in the schema so local/CI builds and unit suites
     // don't need it; the OpenRouter service throws at first use when unset (same

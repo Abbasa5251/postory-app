@@ -13,6 +13,7 @@ import {
   mediaKindForMime,
   PLATFORM_CONFIG,
   PLATFORM_LIST,
+  platformFromZernioSlug,
   PLATFORMS,
 } from "@/lib/platforms/config";
 
@@ -189,5 +190,18 @@ describe("image aspect presets (D1)", () => {
   it("recommends none for a video-only platform (TikTok has no image spec)", () => {
     expect(imagePresetsForPlatform("tiktok")).toEqual([]);
     expect(imagePresetsForPlatform("youtube")).toEqual([]);
+  });
+});
+
+describe("platformFromZernioSlug (F3 webhook platform mapping)", () => {
+  it("round-trips every launch platform's zernioSlug back to its id", () => {
+    for (const config of PLATFORM_LIST) {
+      expect(platformFromZernioSlug(config.zernioSlug)).toBe(config.id);
+    }
+  });
+
+  it("returns null for platforms we don't launch with", () => {
+    expect(platformFromZernioSlug("twitter")).toBeNull();
+    expect(platformFromZernioSlug("")).toBeNull();
   });
 });

@@ -153,6 +153,29 @@ export const reschedulePostSchema = schedulePostSchema;
 export type ReschedulePostInput = z.infer<typeof reschedulePostSchema>;
 
 /**
+ * Per-platform publish outcome stored in `posts.publish_result` (F3) — written
+ * by the Zernio webhook processor, parsed back by any UI that surfaces publish
+ * results (F5 failure UX, G2 metrics). Single source per §4: the processor
+ * builds this shape and readers narrow the jsonb through it. `receivedAt` is
+ * the webhook's own timestamp; entries mirror the delivery's `platforms[]`
+ * (status kept a lenient string — Zernio owns the vocabulary).
+ */
+export const publishResultSchema = z.object({
+  event: z.enum(["post.published", "post.failed"]),
+  receivedAt: z.string(),
+  platforms: z.array(
+    z.object({
+      platform: z.string(),
+      status: z.string(),
+      publishedUrl: z.string().optional(),
+      platformPostId: z.string().optional(),
+      error: z.string().optional(),
+    }),
+  ),
+});
+export type PublishResult = z.infer<typeof publishResultSchema>;
+
+/**
  * UTM tracked-link builder input (C6). Client-only — the composer's link
  * helper parses the form through this, then `buildUtmUrl` composes the URL
  * that gets inserted into the caption as plain text (no persistence of its
