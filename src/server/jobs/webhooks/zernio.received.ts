@@ -353,15 +353,33 @@ async function applyPostOutcome(
       });
       continue;
     }
+    // The entry status is a lenient string (Zernio owns the vocabulary) — map
+    // ONLY the two terminal values our publish_status CHECK knows. Collapsing
+    // an unknown/transient value (pending/processing/…) into `failed` would
+    // stick, because the DAL only moves rows OUT of pending/publishing
+    // (CodeRabbit round 1). Skip + warn instead; F4 reconciles stragglers.
+    const entryStatus =
+      entry.status === "published"
+        ? ("published" as const)
+        : entry.status === "failed"
+          ? ("failed" as const)
+          : null;
+    if (entryStatus === null) {
+      log.warn("zernio webhook platform entry has a non-terminal status", {
+        event: "webhook.zernio.nonterminal_platform_status",
+        orgId: resolved.orgId,
+        postId: resolved.postId,
+        platform: entry.platform,
+        status: entry.status,
+      });
+      continue;
+    }
     platformOutcomes.push({
       socialAccountId: target.socialAccountId,
-      status:
-        entry.status === "published"
-          ? ("published" as const)
-          : ("failed" as const),
+      status: entryStatus,
       publishedUrl: entry.publishedUrl ?? null,
       error: entry.error ?? null,
-      publishedAt: entry.status === "published" ? publishedAt : null,
+      publishedAt: entryStatus === "published" ? publishedAt : null,
     });
   }
 

@@ -91,10 +91,13 @@ export async function upsertNotificationPrefs(
   if (ctx.role === "system") {
     throw new ForbiddenError("System context has no notification preferences.");
   }
-  const merged: NotificationPrefs = {
-    ...(await getNotificationPrefs(ctx)),
-    ...input,
-  };
+  const current = await getNotificationPrefs(ctx);
+  const changed = Object.fromEntries(
+    Object.entries(input).filter(([, value]) => value !== undefined),
+  ) as Partial<NotificationPrefs>;
+  // Nothing to change → no write, no audit noise.
+  if (Object.keys(changed).length === 0) return current;
+  const merged: NotificationPrefs = { ...current, ...changed };
   await db.batch([
     db
       .insert(notificationPreferences)
@@ -108,13 +111,17 @@ export async function upsertNotificationPrefs(
           notificationPreferences.orgId,
           notificationPreferences.memberId,
         ],
-        set: merged,
+        // Only the CHANGED columns — never the read-merge snapshot: two
+        // concurrent partial updates would otherwise each write all three
+        // toggles from their own stale read, and the last commit would
+        // silently revert the other's change (CodeRabbit round 1).
+        set: changed,
       }),
     buildAuditInsert(ctx, {
       action: "notification_prefs.update",
       entityType: "notification_preferences",
       entityId: ctx.memberId,
-      metadata: { ...input },
+      metadata: { ...changed },
     }),
   ]);
   return merged;

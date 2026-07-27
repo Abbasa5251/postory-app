@@ -24,6 +24,3 @@ src/db/migrations/
 
 # design-tool mockup export (not app source)
 postory-design/
-
-# Deliberately invalid JSON (F3 webhook 400-path fixture)
-tests/fixtures/zernio-webhooks/malformed.json

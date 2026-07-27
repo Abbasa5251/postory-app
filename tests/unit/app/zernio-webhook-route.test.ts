@@ -140,7 +140,9 @@ describe("POST /api/webhooks/zernio — rejections", () => {
   });
 
   it("400 on a correctly-signed but malformed JSON body", async () => {
-    const raw = loadFixture("malformed.json");
+    // .json.txt: deliberately invalid JSON — a .json extension trips every
+    // JSON-scanning tool (Biome/prettier) on a file that can never parse.
+    const raw = loadFixture("malformed.json.txt");
     const res = await POST(request(raw));
     expect(res.status).toBe(400);
     expect(insertWebhookEvent).not.toHaveBeenCalled();
