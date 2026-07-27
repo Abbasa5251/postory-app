@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getActiveOrgName,
+  getPostApprover,
+  listOrgAdminsAndOwners,
   listOrgIdsForSweep,
   listOrgMembers,
 } from "@/server/dal/org";
-import { memberCtx } from "../helpers/ctx";
+import { memberCtx, systemCtx } from "../helpers/ctx";
 import { makeSelectChain, renderedWhere } from "../helpers/db-mock";
 
 /**
@@ -74,6 +76,46 @@ describe("getActiveOrgName — org-scoped read of the active org's name", () => 
     );
 
     expect(name).toBeNull();
+  });
+});
+
+describe("getPostApprover — org-scoped internal_approved_by resolution (F3)", () => {
+  it("filters on posts org_id = ctx.orgId and the post id", async () => {
+    const chain = makeSelectChain(select, [
+      { memberId: "m2", name: "Sam", email: "sam@example.com" },
+    ]);
+    const approver = await getPostApprover(systemCtx(), "post_1");
+    const query = renderedWhere(chain);
+    expect(query.sql).toContain("org_id");
+    expect(query.params).toEqual(["org_1", "post_1"]);
+    expect(approver).toEqual({
+      memberId: "m2",
+      name: "Sam",
+      email: "sam@example.com",
+    });
+  });
+
+  it("returns null when the post is cross-org / never approved / seat removed", async () => {
+    makeSelectChain(select, []);
+    expect(await getPostApprover(systemCtx(), "post_x")).toBeNull();
+  });
+});
+
+describe("listOrgAdminsAndOwners — org-scoped admin audience (F3)", () => {
+  it("reuses the org-scoped member read and keeps only owner/admin roles", async () => {
+    const chain = makeSelectChain(select, [
+      { id: "m1", userId: "u1", name: "O", email: "o@x.com", role: "owner" },
+      { id: "m2", userId: "u2", name: "A", email: "a@x.com", role: "admin" },
+      { id: "m3", userId: "u3", name: "R", email: "r@x.com", role: "approver" },
+      { id: "m4", userId: "u4", name: "C", email: "c@x.com", role: "creator" },
+      // better-auth comma-joined multi-role string still grants.
+      { id: "m5", userId: "u5", name: "M", email: "m@x.com", role: "member,admin" },
+    ]);
+    const admins = await listOrgAdminsAndOwners(systemCtx());
+    const query = renderedWhere(chain);
+    expect(query.sql).toContain('"member"."organization_id" = $1');
+    expect(query.params).toEqual(["org_1"]);
+    expect(admins.map((a) => a.memberId)).toEqual(["m1", "m2", "m5"]);
   });
 });
 

@@ -99,6 +99,39 @@ export function captureUpdate(
   return record;
 }
 
+/**
+ * update() mock recording EVERY `db.update(table).set(payload).where(cond)`
+ * call (captureUpdate keeps only the last) — for methods that batch several
+ * updates (F3's applyPublishOutcome: posts + one per platform row). Each
+ * chain is thenable so a no-`.returning()` statement still slots into a
+ * `db.batch([...])`; `.returning()` resolves to `returningRows` (shared).
+ */
+export function captureUpdates(
+  updateFn: Mock,
+  returningRows: unknown[] = [],
+): UpdateCall[] {
+  const calls: UpdateCall[] = [];
+  updateFn.mockImplementation((table: unknown) => {
+    const record: UpdateCall = { table, set: undefined };
+    calls.push(record);
+    const chain = {
+      set(payload: unknown) {
+        record.set = payload;
+        return chain;
+      },
+      where(cond: SQL) {
+        record.where = cond;
+        return chain;
+      },
+      returning: () => Promise.resolve(returningRows),
+      then: (f: (v: unknown[]) => unknown, r?: unknown) =>
+        Promise.resolve([]).then(f, r as never),
+    };
+    return chain;
+  });
+  return calls;
+}
+
 /** The captured `db.delete(table).where(cond)` of one delete. */
 export type DeleteCall = { table: unknown; where?: SQL };
 
@@ -139,15 +172,22 @@ export function makeBatch(batchFn: Mock) {
 }
 
 /** One captured `db.insert(table).values(payload)` call. */
-export type InsertCall = { table: unknown; values: unknown };
+export type InsertCall = {
+  table: unknown;
+  values: unknown;
+  /** The `.onConflictDoUpdate(config)` argument, when the insert upserted. */
+  onConflictDoUpdate?: unknown;
+};
 
 /**
  * insert() mock wired onto `insertFn`, recording every
  * `db.insert(table).values(payload)`. The returned array fills as inserts run.
  * `values()` yields a thenable (so an audit insert can be `await`ed directly)
  * that also exposes `.returning()` resolving to `returningRows` (so a
- * `.returning()` create path gets its row) and `.onConflictDoNothing()`
- * (chainable, for idempotent upserts). All paths share `returningRows`.
+ * `.returning()` create path gets its row), `.onConflictDoNothing()`
+ * (chainable, for idempotent inserts), and `.onConflictDoUpdate(config)`
+ * (chainable; config captured for upsert assertions). All paths share
+ * `returningRows`.
  */
 export function captureInserts(
   insertFn: Mock,
@@ -165,9 +205,14 @@ export function captureInserts(
         > & {
           returning: () => Promise<unknown[]>;
           onConflictDoNothing: () => typeof thenable;
+          onConflictDoUpdate: (config: unknown) => typeof thenable;
         };
         thenable.returning = () => Promise.resolve(returningRows);
         thenable.onConflictDoNothing = () => thenable;
+        thenable.onConflictDoUpdate = (config: unknown) => {
+          record.onConflictDoUpdate = config;
+          return thenable;
+        };
         return thenable;
       },
     };

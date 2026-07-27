@@ -36,6 +36,10 @@ export const statement = {
   ai: ["generate"],
   // §7 "analytics: view"
   analytics: ["view"],
+  // F3: manage one's OWN notification preferences (email toggles). Granted to
+  // every role — ownership is structural, not permission-based: the prefs DAL
+  // always writes ctx.memberId, so this can never touch another member's row.
+  notifications: ["manage"],
 } as const;
 
 export const ac = createAccessControl(statement);
@@ -61,6 +65,7 @@ const fullAppAccess = {
   post: ["create", "approve", "schedule"],
   ai: ["generate"],
   analytics: ["view"],
+  notifications: ["manage"],
 } as const;
 
 export const owner = ac.newRole({
@@ -81,6 +86,7 @@ export const approver = ac.newRole({
   post: ["create", "approve", "schedule"],
   ai: ["generate"],
   analytics: ["view"],
+  notifications: ["manage"],
 });
 
 // creator: drafts + AI generation + analytics, scoped to assigned brands
@@ -89,6 +95,7 @@ export const creator = ac.newRole({
   post: ["create"],
   ai: ["generate"],
   analytics: ["view"],
+  notifications: ["manage"],
 });
 
 export const roles = {
@@ -118,6 +125,26 @@ export function roleGrantsReview(role: string | null | undefined): boolean {
     .split(",")
     .map((part) => part.trim())
     .some((part) => reviewer.includes(part));
+}
+
+/**
+ * The org-administration roles (§7 matrix "org: billing, members, settings").
+ * Single source for "who runs the org": F3 emails these members on publish
+ * outcomes and account disconnects (per their own notification toggles).
+ */
+export const ORG_ADMIN_ROLES = ["owner", "admin"] as const;
+
+/**
+ * Does a raw better-auth `member.role` string grant org administration?
+ * Comma-joined multi-role strings handled like `roleGrantsReview`. Display/
+ * routing only (who to notify) — never an authorization decision.
+ */
+export function roleGrantsOrgAdmin(role: string | null | undefined): boolean {
+  const admins: readonly string[] = ORG_ADMIN_ROLES;
+  return (role ?? "")
+    .split(",")
+    .map((part) => part.trim())
+    .some((part) => admins.includes(part));
 }
 
 /**
