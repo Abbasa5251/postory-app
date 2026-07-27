@@ -279,6 +279,17 @@ export function getPlatformConfig(value: string): PlatformConfig | undefined {
   return isPlatform(value) ? PLATFORM_CONFIG[value] : undefined;
 }
 
+/**
+ * Reverse of `zernioSlug` (F3): map a platform slug from a Zernio payload back
+ * to our canonical id, or null for a platform we don't launch with. The slugs
+ * currently coincide with our ids, but the mapping stays explicit for the same
+ * reason `zernioSlug` does — a divergence is a one-line change here.
+ */
+export function platformFromZernioSlug(slug: string): Platform | null {
+  const match = PLATFORM_LIST.find((config) => config.zernioSlug === slug);
+  return match?.id ?? null;
+}
+
 /** Caption character ceiling for a platform (C1 composer counter/validation). */
 export function getCharLimit(platform: Platform): number {
   return PLATFORM_CONFIG[platform].charLimit;

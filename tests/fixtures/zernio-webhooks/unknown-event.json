@@ -1,0 +1,6 @@
+{
+  "id": "evt_test_001",
+  "event": "webhook.test",
+  "timestamp": "2026-07-27T15:00:00.000Z",
+  "message": "This is a test webhook delivery from Zernio."
+}

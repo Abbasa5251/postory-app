@@ -28,11 +28,21 @@ export const healthPingEvent = eventType("system/health.ping");
  *
  * `kind` picks the recipients + template: submitted → the org's reviewers;
  * approved / changes_requested → the post author; mention → the mentioned
- * members. The actor is excluded from their own event in the job.
+ * members; published / publish_failed (F3, sent by the webhook processor) →
+ * the post author + internal approver + org owners/admins, each filtered by
+ * their own notification_preferences toggle. The actor is excluded from their
+ * own event in the job (publish events are system-originated: actor null).
  */
 export const postNotificationEvent = eventType("post/notification.requested", {
   schema: z.object({
-    kind: z.enum(["submitted", "approved", "changes_requested", "mention"]),
+    kind: z.enum([
+      "submitted",
+      "approved",
+      "changes_requested",
+      "mention",
+      "published",
+      "publish_failed",
+    ]),
     orgId: z.string(),
     postId: z.string(),
     brandId: z.string(),
@@ -43,6 +53,19 @@ export const postNotificationEvent = eventType("post/notification.requested", {
     mentionedMemberIds: z.array(z.string()).optional(),
     // approve/changes: the reviewer's note, surfaced in the email.
     note: z.string().optional(),
+    // published/publish_failed only: the per-platform outcome summary quoted in
+    // the email (from the VERIFIED webhook payload, server-derived like all
+    // fields here; status kept a lenient string — Zernio owns the vocabulary).
+    platforms: z
+      .array(
+        z.object({
+          platform: z.string(),
+          status: z.string(),
+          publishedUrl: z.string().optional(),
+          error: z.string().optional(),
+        }),
+      )
+      .optional(),
   }),
 });
 
@@ -119,6 +142,58 @@ export const postRescheduleRequestedEvent = eventType(
       scheduledFor: z.string(),
       previousScheduledFor: z.string().nullable(),
       tz: z.string(),
+    }),
+  },
+);
+
+/**
+ * Zernio webhook accepted (F3, ADR-006): sent by /api/webhooks/zernio AFTER
+ * the signature-verified delivery is persisted to webhook_events. Sent with a
+ * DETERMINISTIC Inngest event id (`zernio-webhook-<providerEventId>`) so a
+ * Zernio redelivery re-sends harmlessly (Inngest's 24h dedupe no-ops it) while
+ * self-healing a lost first send; beyond 24h the job's own processed_at guard
+ * makes a re-run a no-op.
+ *
+ * The payload carries LOOKUP KEYS ONLY — the job re-reads the stored payload
+ * from webhook_events, so nothing signed lands in Inngest logs twice and the
+ * job always processes what was actually persisted.
+ */
+export const zernioWebhookReceivedEvent = eventType("webhook/zernio.received", {
+  schema: z.object({
+    providerEventId: z.string(),
+    // The delivery's `event` string — logs/observability only; the job
+    // re-parses the stored payload rather than trusting this routing hint.
+    event: z.string(),
+    /**
+     * Serialization key: the Zernio post id when the delivery concerns a post
+     * (so two deliveries for the same post can't interleave their CAS writes),
+     * else the provider event id (unique — effectively unlimited concurrency
+     * for non-post events). Keying on a payload field keeps the concurrency
+     * expression trivial (`event.data.concurrencyKey`).
+     */
+    concurrencyKey: z.string(),
+  }),
+});
+
+/**
+ * A connected account disconnected in Zernio (F3 → F5). Emitted by the webhook
+ * processor after resolving the account; the job emails org owners/admins (per
+ * their notification_preferences toggle) — accounts are their §7 matrix
+ * responsibility. No social_accounts mutation here: B3's reconcile owns
+ * health, F5 owns the reconnect UX. Fields are server-derived (from the
+ * verified payload + our resolver), never client input.
+ */
+export const accountDisconnectedNotificationEvent = eventType(
+  "account/disconnected.notification",
+  {
+    schema: z.object({
+      orgId: z.string(),
+      brandId: z.string(),
+      socialAccountId: z.string(),
+      platform: z.string(),
+      handle: z.string(),
+      displayName: z.string().optional(),
+      reason: z.string().optional(),
     }),
   },
 );

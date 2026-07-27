@@ -15,7 +15,7 @@ import { member, user } from "@/db/schemas/auth";
 import { brands, socialAccounts } from "@/db/schemas/brands";
 import { postPlatforms, postVersions, posts } from "@/db/schemas/posts";
 import type { Platform } from "@/lib/platforms/config";
-import type { PostContent } from "@/lib/validation/posts";
+import type { PostContent, PublishResult } from "@/lib/validation/posts";
 import { parsePostContent } from "@/lib/validation/posts";
 import {
   ForbiddenError,
@@ -551,6 +551,124 @@ export async function persistZernioPostId(
     }),
   ]);
   return { applied: updated.length > 0 };
+}
+
+/**
+ * Apply a Zernio publish outcome (F3): SCHEDULED|PUBLISHING → PUBLISHED or
+ * FAILED, driven ONLY by the webhook processor (+ the F4 sweep) under a system
+ * ctx — §5's webhook-owned edges. Follows the `persistZernioPostId`
+ * CAS-with-`{applied}` precedent, NOT the throwing one: webhooks are delivered
+ * at-least-once, so a replay/out-of-order delivery must be a recorded no-op,
+ * never a job failure (the caller pre-checks `transition()` and treats a
+ * TransitionError the same way).
+ *
+ * Deliberately does NOT touch `scheduled_for`/`scheduled_tz`/`zernio_post_id`
+ * (unlike `revertSchedule`): the calendar renders terminal posts by
+ * `scheduled_for` (CALENDAR_STATUSES), and the Zernio id must survive for F4
+ * reconciliation + F5 retry.
+ *
+ * Per-platform outcomes land on `post_platforms` (publish_status/publish_error/
+ * published_at), each row CAS'd on the pre-terminal statuses AND gated on the
+ * post carrying the NEXT status — the F1 "M2" sibling-atomicity fix, applied
+ * to this new writer only. The gate must check `status = next`, NOT the read
+ * status: db.batch is ONE transaction executing statements sequentially, so by
+ * the time the platform updates run, the posts UPDATE (statement 1) has
+ * already flipped the row when the CAS applied — a read-status gate would be
+ * false on exactly the success path (fable review B1). `status = next` is true
+ * iff the CAS applied in THIS transaction: only this per-post-serialized
+ * processor (+ the F4 sweep) writes terminal statuses, so an already-`next`
+ * post can't be a stranger's write racing us. When the CAS raced (0 rows),
+ * the post is in some third state and the platform rows stay untouched. The
+ * rolled-up `publish_result` jsonb on the post is the §4 single source the
+ * F5/G2 UIs parse back via `publishResultSchema`.
+ *
+ * §13 hotspot: post state-machine transition + a scoping-sensitive write.
+ */
+export async function applyPublishOutcome(
+  ctx: AuthCtx,
+  input: {
+    postId: string;
+    action: "publish_succeed" | "publish_fail";
+    publishResult: PublishResult;
+    platformOutcomes: Array<{
+      socialAccountId: string;
+      status: "published" | "failed";
+      publishedUrl?: string | null;
+      error?: string | null;
+      publishedAt?: Date | null;
+    }>;
+  },
+): Promise<{ applied: boolean; status: PostStatus }> {
+  const post = await getPostForTransition(ctx, input.postId);
+  // Throws TransitionError on an illegal edge (already terminal / not yet
+  // scheduled) — the processor catches it and records the delivery as a no-op.
+  const next = transition(post.status, input.action);
+
+  // Gate every sibling statement on the post-level CAS having APPLIED: the
+  // posts UPDATE runs first in the same transaction, so the row already reads
+  // `next` when (and only when) the CAS matched — a raced transition (e.g. a
+  // concurrent unschedule) leaves the post in some other state and the
+  // platform rows untouched. See the header comment for why this checks the
+  // NEXT status, not the read status.
+  const postCasApplied = sql`EXISTS (
+    SELECT 1 FROM ${posts}
+    WHERE ${posts.id} = ${input.postId}
+      AND ${posts.orgId} = ${ctx.orgId}
+      AND ${posts.status} = ${next}
+  )`;
+
+  const platformUpdates = input.platformOutcomes.map((outcome) =>
+    db
+      .update(postPlatforms)
+      .set({
+        publishStatus: outcome.status,
+        publishError: outcome.error ?? null,
+        publishedAt:
+          outcome.status === "published" ? (outcome.publishedAt ?? null) : null,
+      })
+      .where(
+        and(
+          orgScope(ctx, postPlatforms),
+          eq(postPlatforms.postId, input.postId),
+          eq(postPlatforms.socialAccountId, outcome.socialAccountId),
+          // Idempotent: only pre-terminal rows move; a replayed delivery
+          // can't overwrite an already-recorded outcome.
+          inArray(postPlatforms.publishStatus, ["pending", "publishing"]),
+          postCasApplied,
+        ),
+      ),
+  );
+
+  const [updated] = await db.batch([
+    db
+      .update(posts)
+      .set({ status: next, publishResult: input.publishResult })
+      .where(
+        and(
+          orgScope(ctx, posts),
+          eq(posts.id, input.postId),
+          // CAS on the READ status: an out-of-order webhook racing another
+          // delivery (or an unschedule) matches 0 rows — recorded no-op.
+          eq(posts.status, post.status),
+        ),
+      )
+      .returning({ id: posts.id }),
+    ...platformUpdates,
+    buildAuditInsert(ctx, {
+      action:
+        input.action === "publish_succeed"
+          ? "post.publish_succeeded"
+          : "post.publish_failed",
+      entityType: "post",
+      entityId: input.postId,
+      metadata: {
+        from: post.status,
+        to: next,
+        platforms: input.platformOutcomes.length,
+      },
+    }),
+  ]);
+  return { applied: updated.length > 0, status: next };
 }
 
 /**

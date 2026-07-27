@@ -16,9 +16,12 @@ export { TransitionError };
  *
  * Scope boundaries:
  *   - `schedule`/`unschedule` (F1) produce/undo SCHEDULED (APPROVED ⇄ SCHEDULED).
- *   - PUBLISHING/PUBLISHED/FAILED are still reachable statuses that no ACTION
- *     here produces — the Zernio webhook processor + reconciliation sweep own
- *     those edges (§5: set only by the webhook processor + reconciliation sweep).
+ *   - `publish_succeed`/`publish_fail` (F3) are SYSTEM actions reserved for the
+ *     Zernio webhook processor + reconciliation sweep (§5: PUBLISHING/PUBLISHED/
+ *     FAILED are set only there) — no user-facing action/UI may dispatch them.
+ *     PUBLISHING itself is still produced by no action here (Zernio has no
+ *     "publishing started" event); it becomes reachable via the F4 sweep.
+ *     FAILED → retry → SCHEDULED is F5's edge, not yet defined.
  *   - `client_approve`/`client_request_changes` are driven by the client portal
  *     (E4); E1 only enters CLIENT_REVIEW.
  */
@@ -44,8 +47,8 @@ export type PostStatus = (typeof POST_STATUSES)[number];
  * `client_approve`/`client_request_changes` are the E4 client-stage actions.
  * `schedule`/`unschedule` (F1) drive the APPROVED ⇄ SCHEDULED edges;
  * `reschedule` (F2 calendar drag) moves a SCHEDULED post's instant without
- * leaving SCHEDULED; the rest of the publish lifecycle
- * (PUBLISHING/PUBLISHED/FAILED) stays webhook-owned.
+ * leaving SCHEDULED; `publish_succeed`/`publish_fail` (F3) are the
+ * webhook-processor-owned terminal edges — never dispatched by a user action.
  */
 export type PostAction =
   | "submit"
@@ -56,6 +59,8 @@ export type PostAction =
   | "schedule"
   | "unschedule"
   | "reschedule"
+  | "publish_succeed"
+  | "publish_fail"
   | "client_approve"
   | "client_request_changes";
 
@@ -84,10 +89,21 @@ const TABLE: Partial<
   // F1: an approved post can be scheduled; a scheduled one unscheduled.
   // F2: a scheduled post can be rescheduled (self-edge, like DRAFT edit —
   // a user-driven action that changes the instant, never the status).
+  // F3: the publish outcome lands directly on SCHEDULED (Zernio emits no
+  // "publishing started" event) — or on PUBLISHING once the F4 sweep sets it.
   APPROVED: { schedule: "SCHEDULED", edit: "DRAFT" },
-  SCHEDULED: { unschedule: "APPROVED", reschedule: "SCHEDULED" },
-  // PUBLISHING/PUBLISHED/FAILED: no content-edit or review edge here — the
-  // webhook processor + reconciliation sweep own those; only `archive` applies.
+  SCHEDULED: {
+    unschedule: "APPROVED",
+    reschedule: "SCHEDULED",
+    publish_succeed: "PUBLISHED",
+    publish_fail: "FAILED",
+  },
+  PUBLISHING: { publish_succeed: "PUBLISHED", publish_fail: "FAILED" },
+  // PUBLISHED/FAILED are terminal for the publish actions: a stale or replayed
+  // webhook resolves to an illegal edge and the processor records a no-op
+  // (never a crash, never a regression). FAILED → retry → SCHEDULED is F5.
+  // No content-edit or review edge on any publish-lifecycle status; only
+  // `archive` applies.
 };
 
 /** Resolve the next status, or null if the edge is illegal. Pure. */

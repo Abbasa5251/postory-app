@@ -2,13 +2,19 @@
 
 import type { SettingsView } from "@better-auth-ui/core"
 import { useAuth, useAuthenticate } from "@better-auth-ui/react"
-import { Shield, User2 } from "lucide-react"
+import { Bell, Shield, User2 } from "lucide-react"
 import { useMemo } from "react"
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { cn } from "@/lib/utils"
+import type { NotificationPrefs } from "@/lib/validation/notifications"
 import { AccountSettings } from "./account/account-settings"
+import { NotificationSettings } from "./notifications/notification-settings"
 import { SecuritySettings } from "./security/security-settings"
+
+// Our app-level tab (F3), not a better-auth-ui view — resolved before the
+// library's viewPaths lookup.
+const NOTIFICATIONS_VIEW = "notifications"
 
 export type SettingsProps = {
   className?: string
@@ -16,6 +22,11 @@ export type SettingsProps = {
   /** @remarks `SettingsView` */
   view?: SettingsView
   hideNav?: boolean
+  /**
+   * The member's notification toggles (F3), server-fetched by the settings
+   * page (absent row = defaults). Plain serializable prop per RSC rules.
+   */
+  notificationPrefs: NotificationPrefs
 }
 
 /**
@@ -27,7 +38,13 @@ export type SettingsProps = {
  * @param hideNav - When `true`, hides the settings navigation tabs
  * @returns A JSX element rendering the settings layout and the selected settings panel
  */
-export function Settings({ className, view, path, hideNav }: SettingsProps) {
+export function Settings({
+  className,
+  view,
+  path,
+  hideNav,
+  notificationPrefs
+}: SettingsProps) {
   const { authClient, basePaths, localization, viewPaths, plugins, navigate } =
     useAuth()
   useAuthenticate(authClient)
@@ -39,6 +56,11 @@ export function Settings({ className, view, path, hideNav }: SettingsProps) {
   const currentView = useMemo(() => {
     if (view) return view
     if (!path) return undefined
+
+    // Our own tab first (F3) — it has no better-auth-ui viewPath.
+    if (path === NOTIFICATIONS_VIEW) {
+      return NOTIFICATIONS_VIEW as SettingsView
+    }
 
     const match = [
       viewPaths.settings,
@@ -97,6 +119,19 @@ export function Settings({ className, view, path, hideNav }: SettingsProps) {
             {localization.settings.security}
           </TabsTrigger>
 
+          <TabsTrigger
+            value={NOTIFICATIONS_VIEW}
+            className="gap-1"
+            onClick={() =>
+              navigate({
+                to: `${basePaths.settings}/${NOTIFICATIONS_VIEW}`
+              })
+            }
+          >
+            <Bell className="text-muted-foreground" />
+            Notifications
+          </TabsTrigger>
+
           {plugins.flatMap(
             (plugin) =>
               plugin.settingsTabs?.map((settingsTab, index) => (
@@ -123,6 +158,10 @@ export function Settings({ className, view, path, hideNav }: SettingsProps) {
 
       <TabsContent value="security" tabIndex={-1}>
         <SecuritySettings />
+      </TabsContent>
+
+      <TabsContent value={NOTIFICATIONS_VIEW} tabIndex={-1}>
+        <NotificationSettings prefs={notificationPrefs} />
       </TabsContent>
 
       {plugins.flatMap((plugin) =>

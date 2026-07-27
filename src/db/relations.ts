@@ -4,6 +4,7 @@ import { authRelations } from "./schemas/auth";
 import { billingRelations } from "./schemas/billing";
 import { brandsRelations } from "./schemas/brands";
 import { mediaRelations } from "./schemas/media";
+import { notificationsRelations } from "./schemas/notifications";
 import { orgsRelations } from "./schemas/orgs";
 import { postsRelations } from "./schemas/posts";
 import { webhooksRelations } from "./schemas/webhooks";
@@ -22,4 +23,5 @@ export const relations = {
   ...billingRelations,
   ...analyticsRelations,
   ...webhooksRelations,
+  ...notificationsRelations,
 };

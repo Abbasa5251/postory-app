@@ -18,7 +18,19 @@ export { ZernioError } from "./errors";
 export {
   healthToStatus,
   normalizeAccount,
+  zernioWebhookEnvelopeSchema,
+  zernioWebhookPostId,
+  zernioPostWebhookSchema,
+  zernioAccountDisconnectedWebhookSchema,
   type AccountStatus,
   type NormalizedAccount,
   type AccountHealthEntry,
+  type ZernioWebhookEnvelope,
+  type ZernioPostWebhook,
+  type ZernioAccountDisconnectedWebhook,
 } from "./schemas";
+export {
+  deriveProviderEventId,
+  verifyZernioSignature,
+  ZERNIO_SIGNATURE_HEADER,
+} from "./webhook-verify";

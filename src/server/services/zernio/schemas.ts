@@ -159,6 +159,104 @@ export function normalizePostCreate(
   return { zernioPostId: post._id };
 }
 
+/**
+ * Webhook payloads (F3), CONFIRMED against the OpenAPI spec v1.0.4 `webhooks`
+ * object: every delivery carries a required top-level `id` ("Stable webhook
+ * event ID" — our webhook_events dedupe key), `event`, and `timestamp`. Post
+ * events carry `post.id` (the id we persisted as `posts.zernio_post_id`) and a
+ * per-platform breakdown whose entries include `accountId` (the SocialAccount
+ * id we store as `social_accounts.zernio_account_id`), `platformPostId`,
+ * `publishedUrl`, and `error`. `post.failed` fires only when ALL platforms
+ * failed; mixed outcomes arrive as `post.partial` (deferred to F5).
+ *
+ * The envelope is deliberately minimal — the route accepts ANY valid-signature
+ * event (known or not) so an unrecognized event type is stored + acked, never
+ * 400'd into a Zernio retry storm. `id` is optional HERE only so a signed but
+ * undocumented shape still ingests (deriveProviderEventId falls back to a body
+ * hash); the typed per-event schemas require it.
+ */
+export const zernioWebhookEnvelopeSchema = z
+  .object({
+    id: z.string().min(1).optional(),
+    event: z.string().min(1),
+    timestamp: z.string().optional(),
+  })
+  .passthrough();
+
+export type ZernioWebhookEnvelope = z.infer<typeof zernioWebhookEnvelopeSchema>;
+
+/** One per-platform outcome entry from a post webhook's `platforms[]`. */
+export const zernioWebhookPlatformSchema = z
+  .object({
+    platform: z.string().min(1),
+    status: z.string().min(1),
+    accountId: z.string().optional(),
+    platformPostId: z.string().optional(),
+    publishedUrl: z.string().optional(),
+    error: z.string().optional(),
+  })
+  .passthrough();
+
+/** post.published / post.failed / post.partial delivery body. */
+export const zernioPostWebhookSchema = z
+  .object({
+    id: z.string().min(1),
+    event: z.enum(["post.published", "post.failed", "post.partial"]),
+    timestamp: z.string(),
+    post: z
+      .object({
+        id: z.string().min(1),
+        status: z.string().optional(),
+        scheduledFor: z.string().optional(),
+        publishedAt: z.string().nullable().optional(),
+        platforms: z.array(zernioWebhookPlatformSchema).default([]),
+      })
+      .passthrough(),
+  })
+  .passthrough();
+
+export type ZernioPostWebhook = z.infer<typeof zernioPostWebhookSchema>;
+
+/** account.disconnected delivery body. */
+export const zernioAccountDisconnectedWebhookSchema = z
+  .object({
+    id: z.string().min(1),
+    event: z.literal("account.disconnected"),
+    timestamp: z.string(),
+    account: z
+      .object({
+        accountId: z.string().min(1),
+        profileId: z.string().optional(),
+        platform: z.string().min(1),
+        username: z.string().optional(),
+        displayName: z.string().optional(),
+        // Spec enum intentional|unintentional — kept lenient so an added value
+        // can't fail the parse and drop a disconnect alert.
+        disconnectionType: z.string().optional(),
+        reason: z.string().optional(),
+      })
+      .passthrough(),
+  })
+  .passthrough();
+
+export type ZernioAccountDisconnectedWebhook = z.infer<
+  typeof zernioAccountDisconnectedWebhookSchema
+>;
+
+/**
+ * Best-effort Zernio post id from an arbitrary (signed) webhook payload — the
+ * route uses it as the processing job's serialization key so two deliveries
+ * for the same post can't interleave. Null for non-post events.
+ */
+const zernioWebhookPostRefSchema = z
+  .object({ post: z.object({ id: z.string().min(1) }).passthrough() })
+  .passthrough();
+
+export function zernioWebhookPostId(payload: unknown): string | null {
+  const parsed = zernioWebhookPostRefSchema.safeParse(payload);
+  return parsed.success ? parsed.data.post.id : null;
+}
+
 export function healthToStatus(entry: AccountHealthEntry): AccountStatus {
   // `needsReconnect` is Zernio's definitive re-auth signal — trust it first.
   if (entry.needsReconnect === true) return "needs_reauth";

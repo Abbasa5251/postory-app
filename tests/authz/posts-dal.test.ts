@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  applyPublishOutcome,
   approvePost,
   countPendingReview,
   createDraft,
@@ -23,6 +24,7 @@ import {
   captureDelete,
   captureInserts,
   captureUpdate,
+  captureUpdates,
   makeBatch,
   makeSelectChain,
   renderedSql,
@@ -702,6 +704,167 @@ describe("persistZernioPostId — SCHEDULED CAS + audit (F1)", () => {
       zernioPostId: "zp_1",
     });
     expect(result).toEqual({ applied: false });
+  });
+});
+
+describe("applyPublishOutcome — webhook-owned terminal edges (F3)", () => {
+  const PUBLISH_RESULT = {
+    event: "post.published" as const,
+    receivedAt: "2026-07-27T10:00:05Z",
+    platforms: [
+      {
+        platform: "instagram",
+        status: "published",
+        publishedUrl: "https://instagram.com/p/abc",
+      },
+    ],
+  };
+
+  it("publish_succeed: org-scoped CAS on the read status, platform rows updated, audited — schedule columns untouched", async () => {
+    makeSelectChain(select, [{ ...POST_ROW, status: "SCHEDULED" }]);
+    const updates = captureUpdates(update, [{ id: "post_1" }]);
+    const inserts = captureInserts(insert);
+    makeBatch(batch);
+
+    const publishedAt = new Date("2026-07-27T10:00:05Z");
+    const result = await applyPublishOutcome(systemCtx(), {
+      postId: "post_1",
+      action: "publish_succeed",
+      publishResult: PUBLISH_RESULT,
+      platformOutcomes: [
+        {
+          socialAccountId: "acc_1",
+          status: "published",
+          publishedUrl: "https://instagram.com/p/abc",
+          publishedAt,
+        },
+      ],
+    });
+    expect(result).toEqual({ applied: true, status: "PUBLISHED" });
+
+    // Post-level update: org-scoped + CAS'd on the READ status (SCHEDULED).
+    // (Statements are captured in construction order — platform updates are
+    // built first — so select by payload, not index.)
+    const postUpdate = updates.find((u) => type(u.set).status !== undefined)!;
+    const wrote = renderedSql(postUpdate.where!);
+    expect(wrote.sql).toContain("org_id");
+    expect(wrote.params).toContain("org_1");
+    expect(wrote.params).toContain("SCHEDULED");
+    expect(type(postUpdate.set).status).toBe("PUBLISHED");
+    expect(type(postUpdate.set).publishResult).toEqual(PUBLISH_RESULT);
+    // The F2 calendar constraint, asserted: terminal statuses must never
+    // clear the schedule snapshot or the Zernio id.
+    expect(postUpdate.set).not.toHaveProperty("scheduledFor");
+    expect(postUpdate.set).not.toHaveProperty("scheduledTz");
+    expect(postUpdate.set).not.toHaveProperty("zernioPostId");
+
+    // Per-platform row: org-scoped, pinned to the account, idempotent on
+    // pre-terminal statuses, and EXISTS-gated on the post carrying the NEXT
+    // status (the M2 sibling-atomicity fix for this writer). The gate MUST
+    // bind `next` (PUBLISHED), not the read status: the posts UPDATE runs
+    // first in the same db.batch transaction, so the read status is already
+    // gone on exactly the success path (fable review B1).
+    const platformUpdate = updates.find(
+      (u) => type(u.set).publishStatus !== undefined,
+    )!;
+    const platformWhere = renderedSql(platformUpdate.where!);
+    expect(platformWhere.sql).toContain("org_id");
+    expect(platformWhere.params).toContain("org_1");
+    expect(platformWhere.params).toContain("acc_1");
+    expect(platformWhere.params).toContain("pending");
+    expect(platformWhere.params).toContain("publishing");
+    expect(platformWhere.sql).toContain("EXISTS");
+    expect(platformWhere.params).toContain("PUBLISHED");
+    expect(platformWhere.params).not.toContain("SCHEDULED");
+    expect(type(platformUpdate.set).publishStatus).toBe("published");
+    expect(type(platformUpdate.set).publishedAt).toBe(publishedAt);
+
+    const audit = inserts.find(
+      (c) => type(c.values).action === "post.publish_succeeded",
+    );
+    expect(type(audit!.values).orgId).toBe("org_1");
+    expect(type(audit!.values).actorType).toBe("system");
+  });
+
+  it("publish_fail: FAILED + publish_error recorded, audited post.publish_failed", async () => {
+    makeSelectChain(select, [{ ...POST_ROW, status: "SCHEDULED" }]);
+    const updates = captureUpdates(update, [{ id: "post_1" }]);
+    const inserts = captureInserts(insert);
+    makeBatch(batch);
+
+    const result = await applyPublishOutcome(systemCtx(), {
+      postId: "post_1",
+      action: "publish_fail",
+      publishResult: {
+        ...PUBLISH_RESULT,
+        event: "post.failed",
+        platforms: [
+          { platform: "instagram", status: "failed", error: "Rate limit" },
+        ],
+      },
+      platformOutcomes: [
+        { socialAccountId: "acc_1", status: "failed", error: "Rate limit" },
+      ],
+    });
+    expect(result).toEqual({ applied: true, status: "FAILED" });
+    const postUpdate = updates.find((u) => type(u.set).status !== undefined)!;
+    const platformUpdate = updates.find(
+      (u) => type(u.set).publishStatus !== undefined,
+    )!;
+    expect(type(postUpdate.set).status).toBe("FAILED");
+    expect(type(platformUpdate.set).publishError).toBe("Rate limit");
+    expect(type(platformUpdate.set).publishedAt).toBeNull();
+    // The sibling gate binds the NEXT status here too, never the read status
+    // (B1 — symmetric with the publish_succeed case above).
+    const platformWhere = renderedSql(platformUpdate.where!);
+    expect(platformWhere.params).toContain("FAILED");
+    expect(platformWhere.params).not.toContain("SCHEDULED");
+    expect(
+      inserts.some((c) => type(c.values).action === "post.publish_failed"),
+    ).toBe(true);
+  });
+
+  it("rejects an already-terminal post (TransitionError) before any write — out-of-order webhook", async () => {
+    makeSelectChain(select, [{ ...POST_ROW, status: "PUBLISHED" }]);
+    captureUpdates(update, [{ id: "post_1" }]);
+    makeBatch(batch);
+    await expect(
+      applyPublishOutcome(systemCtx(), {
+        postId: "post_1",
+        action: "publish_fail",
+        publishResult: PUBLISH_RESULT,
+        platformOutcomes: [],
+      }),
+    ).rejects.toMatchObject({ code: "TRANSITION" });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("returns applied:false (no throw) when the status CAS matches 0 rows — replayed/raced delivery", async () => {
+    makeSelectChain(select, [{ ...POST_ROW, status: "SCHEDULED" }]);
+    captureUpdates(update, []); // raced out of SCHEDULED between read and commit
+    captureInserts(insert);
+    makeBatch(batch);
+    const result = await applyPublishOutcome(systemCtx(), {
+      postId: "post_1",
+      action: "publish_succeed",
+      publishResult: PUBLISH_RESULT,
+      platformOutcomes: [{ socialAccountId: "acc_1", status: "published" }],
+    });
+    expect(result).toEqual({ applied: false, status: "PUBLISHED" });
+  });
+
+  it("404s a cross-org / nonexistent post before any write", async () => {
+    makeSelectChain(select, []);
+    makeBatch(batch);
+    await expect(
+      applyPublishOutcome(systemCtx(), {
+        postId: "post_x",
+        action: "publish_succeed",
+        publishResult: PUBLISH_RESULT,
+        platformOutcomes: [],
+      }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    expect(update).not.toHaveBeenCalled();
   });
 });
 

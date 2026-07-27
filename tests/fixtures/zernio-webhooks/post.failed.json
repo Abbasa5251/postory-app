@@ -1,0 +1,25 @@
+{
+  "id": "evt_fail_001",
+  "event": "post.failed",
+  "timestamp": "2026-07-27T12:00:05.000Z",
+  "post": {
+    "id": "zp_fixture_3",
+    "content": "This one never made it",
+    "status": "failed",
+    "scheduledFor": "2026-07-27T12:00:00.000Z",
+    "platforms": [
+      {
+        "platform": "instagram",
+        "status": "failed",
+        "accountId": "zacc_ig_1",
+        "error": "Token expired"
+      },
+      {
+        "platform": "threads",
+        "status": "failed",
+        "accountId": "zacc_th_1",
+        "error": "Media processing failed"
+      }
+    ]
+  }
+}

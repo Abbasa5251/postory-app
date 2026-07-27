@@ -4,7 +4,10 @@ import { cache } from "react";
 import { db } from "@/db/db";
 import { member, organization, user } from "@/db/schemas/auth";
 import { posts } from "@/db/schemas/posts";
-import { roleGrantsReview } from "@/server/auth/permissions";
+import {
+  roleGrantsOrgAdmin,
+  roleGrantsReview,
+} from "@/server/auth/permissions";
 import { orgScope } from "./scope";
 import type { AuthCtx } from "./types";
 
@@ -96,6 +99,21 @@ export async function listOrgReviewers(
 }
 
 /**
+ * The org's owners/admins (roleGrantsOrgAdmin), mapped to notify recipients.
+ * F3 includes them in the publish-outcome recipient set and makes them the
+ * account-disconnected audience (§7 matrix: accounts are their responsibility).
+ * Reuses listOrgMembers (≤10 seats, one read). Usable from a system ctx.
+ */
+export async function listOrgAdminsAndOwners(
+  ctx: AuthCtx,
+): Promise<NotifyRecipient[]> {
+  const members = await listOrgMembers(ctx);
+  return members
+    .filter((m) => roleGrantsOrgAdmin(m.role))
+    .map((m) => ({ memberId: m.id, name: m.name, email: m.email }));
+}
+
+/**
  * The author of a post (posts.created_by → member → user), org-scoped, or null
  * if the post is gone or its author's seat was removed (createdBy SET NULL →
  * the inner join drops the row: no one to notify). E3 emails the author on
@@ -109,6 +127,27 @@ export async function getPostAuthor(
     .select({ memberId: member.id, name: user.name, email: user.email })
     .from(posts)
     .innerJoin(member, eq(member.id, posts.createdBy))
+    .innerJoin(user, eq(user.id, member.userId))
+    .where(and(orgScope(ctx, posts), eq(posts.id, postId)))
+    .limit(1);
+  return row ?? null;
+}
+
+/**
+ * The member who internally approved a post (posts.internal_approved_by →
+ * member → user), org-scoped, or null when the post is gone, was never
+ * internally approved, or the approver's seat was removed (SET NULL → the
+ * inner join drops the row). F3 includes the approver in the publish-outcome
+ * recipient set. Usable from a system ctx (the notification job).
+ */
+export async function getPostApprover(
+  ctx: AuthCtx,
+  postId: string,
+): Promise<NotifyRecipient | null> {
+  const [row] = await db
+    .select({ memberId: member.id, name: user.name, email: user.email })
+    .from(posts)
+    .innerJoin(member, eq(member.id, posts.internalApprovedBy))
     .innerJoin(user, eq(user.id, member.userId))
     .where(and(orgScope(ctx, posts), eq(posts.id, postId)))
     .limit(1);
@@ -142,9 +181,12 @@ export async function getMembersByIds(
  * it can then build a per-org `getSystemCtx(orgId, …)` and run the ordinary
  * org-scoped media DAL against each (staying inside the tenancy model — §6).
  *
- * This is the only place org enumeration is allowed; it exposes nothing but
+ * This is the only place org ENUMERATION is allowed; it exposes nothing but
  * ids and must never be reachable from a request/action path (§13 hotspot —
  * flagged for review). Any tenant DATA still flows through the org-scoped DAL.
+ * (F3's dal/webhook-events.ts resolvers are the same exception class —
+ * single-row unique-key resolution for webhooks that arrive before org
+ * context — but never enumeration.)
  */
 export async function listOrgIdsForSweep(): Promise<string[]> {
   const rows = await db.select({ id: organization.id }).from(organization);

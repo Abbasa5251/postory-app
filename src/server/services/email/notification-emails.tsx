@@ -197,6 +197,102 @@ export async function sendClientApprovalRequestEmail(input: {
   );
 }
 
+/**
+ * One line per platform outcome for the publish emails (F3): "Instagram —
+ * live (link in the app)" / "TikTok — failed: Rate limit exceeded".
+ */
+function platformLines(
+  platforms: Array<{ platform: string; status: string; error?: string | null }>,
+): string | null {
+  if (platforms.length === 0) return null;
+  return platforms
+    .map((p) => {
+      const label = p.platform.charAt(0).toUpperCase() + p.platform.slice(1);
+      return p.status === "published"
+        ? `${label} — published`
+        : `${label} — failed${p.error ? `: ${excerpt(p.error, 80)}` : ""}`;
+    })
+    .join("\n");
+}
+
+export async function sendPostPublishedEmail(input: {
+  to: string;
+  brandName: string;
+  captionExcerpt: string;
+  platforms: Array<{ platform: string; status: string; error?: string | null }>;
+  url: string;
+}) {
+  await send(
+    input.to,
+    `Post published — ${input.brandName}`,
+    <NotificationEmail
+      preview={`Your ${input.brandName} post is live`}
+      heading="Your post is live"
+      intro={`A scheduled ${input.brandName} post was published${
+        input.captionExcerpt ? `: “${excerpt(input.captionExcerpt, 80)}”` : "."
+      }`}
+      quote={platformLines(input.platforms)}
+      ctaLabel="View posts"
+      ctaUrl={input.url}
+      footer={`You’re receiving this because of your notification settings in ${APP_NAME}. Manage them under Settings → Notifications.`}
+    />,
+  );
+}
+
+export async function sendPostFailedEmail(input: {
+  to: string;
+  brandName: string;
+  captionExcerpt: string;
+  platforms: Array<{ platform: string; status: string; error?: string | null }>;
+  url: string;
+}) {
+  await send(
+    input.to,
+    `Post failed to publish — ${input.brandName}`,
+    <NotificationEmail
+      preview={`A ${input.brandName} post failed to publish`}
+      heading="A post failed to publish"
+      intro={`A scheduled ${input.brandName} post could not be published${
+        input.captionExcerpt ? `: “${excerpt(input.captionExcerpt, 80)}”` : "."
+      } It needs attention before it can go live.`}
+      quote={platformLines(input.platforms)}
+      ctaLabel="Review failed post"
+      ctaUrl={input.url}
+      footer={`You’re receiving this because of your notification settings in ${APP_NAME}. Manage them under Settings → Notifications.`}
+    />,
+  );
+}
+
+/**
+ * Account-disconnected alert (F3 → F5 reconnect UX). Audience: org owners/
+ * admins (accounts are their §7 responsibility), each filtered by their
+ * notification toggle.
+ */
+export async function sendAccountDisconnectedEmail(input: {
+  to: string;
+  brandName: string;
+  platform: string;
+  handle: string;
+  reason?: string | null;
+  url: string;
+}) {
+  const platformLabel =
+    input.platform.charAt(0).toUpperCase() + input.platform.slice(1);
+  await send(
+    input.to,
+    `${platformLabel} account disconnected — ${input.brandName}`,
+    <NotificationEmail
+      preview={`@${input.handle} disconnected from ${input.brandName}`}
+      heading="A social account was disconnected"
+      intro={`The ${platformLabel} account @${input.handle} connected to ${input.brandName} has been disconnected. Scheduled posts targeting it can’t publish until it’s reconnected.`}
+      quote={input.reason ? excerpt(input.reason) : null}
+      ctaLabel="Reconnect account"
+      ctaUrl={input.url}
+      footer={`You’re receiving this because of your notification settings in ${APP_NAME}. Manage them under Settings → Notifications.`}
+    />,
+  );
+}
+
 export async function sendMentionEmail(input: {
   to: string;
   brandName: string;

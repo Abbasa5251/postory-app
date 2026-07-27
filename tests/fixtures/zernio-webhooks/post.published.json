@@ -1,0 +1,28 @@
+{
+  "id": "evt_pub_001",
+  "event": "post.published",
+  "timestamp": "2026-07-27T10:00:05.000Z",
+  "post": {
+    "id": "zp_fixture_1",
+    "content": "Fresh drop — see the link in bio!",
+    "status": "published",
+    "scheduledFor": "2026-07-27T10:00:00.000Z",
+    "publishedAt": "2026-07-27T10:00:05.000Z",
+    "platforms": [
+      {
+        "platform": "instagram",
+        "status": "published",
+        "accountId": "zacc_ig_1",
+        "platformPostId": "ig_18099887766",
+        "publishedUrl": "https://www.instagram.com/p/Cfixture1/"
+      },
+      {
+        "platform": "linkedin",
+        "status": "published",
+        "accountId": "zacc_li_1",
+        "platformPostId": "urn:li:share:7001",
+        "publishedUrl": "https://www.linkedin.com/feed/update/urn:li:share:7001"
+      }
+    ]
+  }
+}
