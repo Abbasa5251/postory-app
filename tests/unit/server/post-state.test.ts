@@ -134,10 +134,11 @@ describe("transition — Epic F scheduling edges (F1)", () => {
     }
   });
 
-  it("PUBLISHING/PUBLISHED/FAILED are never produced by an action here (webhook-only)", () => {
-    // F1 adds `schedule`/`unschedule` but the publish lifecycle stays
-    // webhook-owned (§5): no action in this machine yields these.
-    const actions: PostAction[] = [
+  it("PUBLISHING/PUBLISHED/FAILED are never produced by a USER action (webhook-only)", () => {
+    // F3 adds `publish_succeed`/`publish_fail`, but those are reserved for the
+    // webhook processor + reconciliation sweep (§5) — no user-driven action in
+    // this machine may yield a publish-lifecycle status.
+    const userActions: PostAction[] = [
       "submit",
       "approve",
       "request_changes",
@@ -150,13 +151,70 @@ describe("transition — Epic F scheduling edges (F1)", () => {
       "client_request_changes",
     ];
     for (const status of POST_STATUSES) {
-      for (const action of actions) {
+      for (const action of userActions) {
         if (!canTransition(status, action)) continue;
         const next = transition(status, action, {
           requiresClientApproval: true,
         });
         expect(["PUBLISHING", "PUBLISHED", "FAILED"]).not.toContain(next);
       }
+    }
+  });
+});
+
+describe("transition — Epic F publish-outcome edges (F3, webhook-processor-owned)", () => {
+  it("SCHEDULED → publish_succeed → PUBLISHED (Zernio has no 'publishing' event — the webhook jumps straight from SCHEDULED)", () => {
+    expect(transition("SCHEDULED", "publish_succeed")).toBe("PUBLISHED");
+  });
+
+  it("SCHEDULED → publish_fail → FAILED", () => {
+    expect(transition("SCHEDULED", "publish_fail")).toBe("FAILED");
+  });
+
+  it("PUBLISHING → publish_succeed → PUBLISHED (F4 sweep sets PUBLISHING; the webhook still lands)", () => {
+    expect(transition("PUBLISHING", "publish_succeed")).toBe("PUBLISHED");
+  });
+
+  it("PUBLISHING → publish_fail → FAILED", () => {
+    expect(transition("PUBLISHING", "publish_fail")).toBe("FAILED");
+  });
+
+  it("publish outcomes are only legal from SCHEDULED/PUBLISHING — terminal states reject them (out-of-order/replayed webhooks become recorded no-ops)", () => {
+    for (const status of POST_STATUSES) {
+      if (status === "SCHEDULED" || status === "PUBLISHING") continue;
+      expect(() => transition(status, "publish_succeed")).toThrow(
+        TransitionError,
+      );
+      expect(() => transition(status, "publish_fail")).toThrow(TransitionError);
+    }
+  });
+
+  it("a stale publish_fail after PUBLISHED (and vice versa) is rejected — terminal statuses never regress", () => {
+    expect(() => transition("PUBLISHED", "publish_fail")).toThrow(
+      TransitionError,
+    );
+    expect(() => transition("FAILED", "publish_succeed")).toThrow(
+      TransitionError,
+    );
+  });
+
+  it("FAILED has no self-service exit here — retry → SCHEDULED is F5's edge", () => {
+    for (const action of [
+      "publish_succeed",
+      "publish_fail",
+      "schedule",
+      "reschedule",
+      "edit",
+    ] satisfies PostAction[]) {
+      expect(() => transition("FAILED", action)).toThrow(TransitionError);
+    }
+  });
+
+  it("canTransition mirrors the publish edges", () => {
+    for (const status of POST_STATUSES) {
+      const legal = status === "SCHEDULED" || status === "PUBLISHING";
+      expect(canTransition(status, "publish_succeed")).toBe(legal);
+      expect(canTransition(status, "publish_fail")).toBe(legal);
     }
   });
 });
@@ -232,6 +290,8 @@ describe("canTransition — the non-throwing UI predicate", () => {
       "schedule",
       "unschedule",
       "reschedule",
+      "publish_succeed",
+      "publish_fail",
       "client_approve",
       "client_request_changes",
     ];
