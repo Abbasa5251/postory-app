@@ -42,8 +42,10 @@ export type PostStatus = (typeof POST_STATUSES)[number];
  * The lifecycle actions this machine governs. `submit`/`approve`/
  * `request_changes`/`edit`/`archive` are the E1 internal-stage actions;
  * `client_approve`/`client_request_changes` are the E4 client-stage actions.
- * `schedule`/`unschedule` (F1) drive the APPROVED ⇄ SCHEDULED edges; the rest of
- * the publish lifecycle (PUBLISHING/PUBLISHED/FAILED) stays webhook-owned.
+ * `schedule`/`unschedule` (F1) drive the APPROVED ⇄ SCHEDULED edges;
+ * `reschedule` (F2 calendar drag) moves a SCHEDULED post's instant without
+ * leaving SCHEDULED; the rest of the publish lifecycle
+ * (PUBLISHING/PUBLISHED/FAILED) stays webhook-owned.
  */
 export type PostAction =
   | "submit"
@@ -53,6 +55,7 @@ export type PostAction =
   | "archive"
   | "schedule"
   | "unschedule"
+  | "reschedule"
   | "client_approve"
   | "client_request_changes";
 
@@ -79,8 +82,10 @@ const TABLE: Partial<
     edit: "DRAFT",
   },
   // F1: an approved post can be scheduled; a scheduled one unscheduled.
+  // F2: a scheduled post can be rescheduled (self-edge, like DRAFT edit —
+  // a user-driven action that changes the instant, never the status).
   APPROVED: { schedule: "SCHEDULED", edit: "DRAFT" },
-  SCHEDULED: { unschedule: "APPROVED" },
+  SCHEDULED: { unschedule: "APPROVED", reschedule: "SCHEDULED" },
   // PUBLISHING/PUBLISHED/FAILED: no content-edit or review edge here — the
   // webhook processor + reconciliation sweep own those; only `archive` applies.
 };
