@@ -19,6 +19,7 @@ export {
   healthToStatus,
   normalizeAccount,
   zernioWebhookEnvelopeSchema,
+  zernioWebhookPostId,
   zernioPostWebhookSchema,
   zernioAccountDisconnectedWebhookSchema,
   type AccountStatus,

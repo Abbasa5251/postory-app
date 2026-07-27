@@ -1,0 +1,26 @@
+{
+  "id": "evt_pub_002",
+  "event": "post.published",
+  "timestamp": "2026-07-27T11:00:05.000Z",
+  "post": {
+    "id": "zp_fixture_2",
+    "content": "Mixed outcome delivery (doc example shape)",
+    "status": "published",
+    "scheduledFor": "2026-07-27T11:00:00.000Z",
+    "publishedAt": "2026-07-27T11:00:05.000Z",
+    "platforms": [
+      {
+        "platform": "instagram",
+        "status": "published",
+        "accountId": "zacc_ig_1",
+        "publishedUrl": "https://www.instagram.com/p/Cfixture2/"
+      },
+      {
+        "platform": "tiktok",
+        "status": "failed",
+        "accountId": "zacc_tt_1",
+        "error": "Rate limit exceeded"
+      }
+    ]
+  }
+}

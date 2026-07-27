@@ -243,6 +243,20 @@ export type ZernioAccountDisconnectedWebhook = z.infer<
   typeof zernioAccountDisconnectedWebhookSchema
 >;
 
+/**
+ * Best-effort Zernio post id from an arbitrary (signed) webhook payload — the
+ * route uses it as the processing job's serialization key so two deliveries
+ * for the same post can't interleave. Null for non-post events.
+ */
+const zernioWebhookPostRefSchema = z
+  .object({ post: z.object({ id: z.string().min(1) }).passthrough() })
+  .passthrough();
+
+export function zernioWebhookPostId(payload: unknown): string | null {
+  const parsed = zernioWebhookPostRefSchema.safeParse(payload);
+  return parsed.success ? parsed.data.post.id : null;
+}
+
 export function healthToStatus(entry: AccountHealthEntry): AccountStatus {
   // `needsReconnect` is Zernio's definitive re-auth signal — trust it first.
   if (entry.needsReconnect === true) return "needs_reauth";

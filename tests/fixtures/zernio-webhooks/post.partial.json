@@ -1,0 +1,26 @@
+{
+  "id": "evt_part_001",
+  "event": "post.partial",
+  "timestamp": "2026-07-27T13:00:05.000Z",
+  "post": {
+    "id": "zp_fixture_4",
+    "content": "Partially live",
+    "status": "partial",
+    "scheduledFor": "2026-07-27T13:00:00.000Z",
+    "publishedAt": "2026-07-27T13:00:05.000Z",
+    "platforms": [
+      {
+        "platform": "facebook",
+        "status": "published",
+        "accountId": "zacc_fb_1",
+        "publishedUrl": "https://www.facebook.com/12345/posts/67890"
+      },
+      {
+        "platform": "youtube",
+        "status": "failed",
+        "accountId": "zacc_yt_1",
+        "error": "Video processing failed"
+      }
+    ]
+  }
+}
