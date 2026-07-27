@@ -358,11 +358,17 @@ describe("zernioWebhookJob — idempotency & ordering", () => {
       },
     };
     getWebhookEventByProviderId.mockResolvedValue(eventRow(payload));
-    const { error } = await run(base);
+    const { result, error } = await run(base);
     expect(error).toBeUndefined();
-    // The post-level flip still applies, but NO arbitrary row is stamped.
+    // The post-level flip still applies and processes, but NO arbitrary
+    // platform row is stamped.
+    expect(result).toMatchObject({ processed: true, kind: "post" });
     const [, input] = applyPublishOutcome.mock.calls[0]!;
+    expect(input.action).toBe("publish_succeed");
     expect(input.platformOutcomes).toEqual([]);
+    expect(markWebhookEventProcessed).toHaveBeenCalledWith("we_1", {
+      orgId: "org_1",
+    });
     expect(logWarn).toHaveBeenCalledWith(
       "zernio webhook platform entry matched no target",
       expect.objectContaining({ ambiguous: true }),

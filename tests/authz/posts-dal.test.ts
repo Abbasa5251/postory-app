@@ -814,8 +814,11 @@ describe("applyPublishOutcome — webhook-owned terminal edges (F3)", () => {
     expect(type(postUpdate.set).status).toBe("FAILED");
     expect(type(platformUpdate.set).publishError).toBe("Rate limit");
     expect(type(platformUpdate.set).publishedAt).toBeNull();
-    // The sibling gate binds the NEXT status here too (B1 — see above).
-    expect(renderedSql(platformUpdate.where!).params).toContain("FAILED");
+    // The sibling gate binds the NEXT status here too, never the read status
+    // (B1 — symmetric with the publish_succeed case above).
+    const platformWhere = renderedSql(platformUpdate.where!);
+    expect(platformWhere.params).toContain("FAILED");
+    expect(platformWhere.params).not.toContain("SCHEDULED");
     expect(
       inserts.some((c) => type(c.values).action === "post.publish_failed"),
     ).toBe(true);
