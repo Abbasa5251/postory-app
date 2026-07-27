@@ -64,11 +64,16 @@ export function CalendarHeader({
         {timezoneHint}
       </span>
 
-      <div className="ml-auto flex overflow-hidden rounded-lg border bg-card">
+      <div
+        role="group"
+        aria-label="Calendar view"
+        className="ml-auto flex overflow-hidden rounded-lg border bg-card"
+      >
         {(["month", "week"] as const).map((mode) => (
           <button
             key={mode}
             type="button"
+            aria-pressed={view === mode}
             onClick={() => onViewChange(mode)}
             className={cn(
               "px-3.5 py-2 text-[12.5px] capitalize first:border-r",
