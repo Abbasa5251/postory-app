@@ -85,7 +85,11 @@ describe.skipIf(!dbUp)(
         [postId],
       );
       expect(post!.status).toBe("PUBLISHED");
-      expect(post!.scheduled_for).not.toBeNull();
+      // Exact instant, not just non-null: a write that REPLACED the snapshot
+      // would still pass a null check (CodeRabbit round 2).
+      expect(post!.scheduled_for?.toISOString()).toBe(
+        "2026-08-01T09:00:00.000Z",
+      );
       expect(post!.scheduled_tz).toBe("UTC");
       expect(post!.publish_result?.event).toBe("post.published");
 
@@ -185,7 +189,9 @@ describe.skipIf(!dbUp)(
         scheduled_for: Date | null;
       }>("select status, scheduled_for from posts where id = $1", [postId]);
       expect(post!.status).toBe("FAILED");
-      expect(post!.scheduled_for).not.toBeNull();
+      expect(post!.scheduled_for?.toISOString()).toBe(
+        "2026-08-02T09:00:00.000Z",
+      );
     });
   },
 );
