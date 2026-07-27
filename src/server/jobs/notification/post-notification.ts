@@ -8,15 +8,20 @@ import { getBrandById } from "@/server/dal/brands";
 import { getCommentById } from "@/server/dal/comments";
 import {
   getMembersByIds,
+  getPostApprover,
   getPostAuthor,
+  listOrgAdminsAndOwners,
   listOrgReviewers,
   type NotifyRecipient,
 } from "@/server/dal/org";
+import { getNotificationPrefsForMembers } from "@/server/dal/notification-prefs";
 import { getDraftById } from "@/server/dal/posts";
 import {
   sendMentionEmail,
   sendPostApprovedEmail,
   sendPostChangesRequestedEmail,
+  sendPostFailedEmail,
+  sendPostPublishedEmail,
   sendPostSubmittedEmail,
 } from "@/server/services/email/notification-emails";
 import { log } from "@/server/services/observability";
@@ -32,11 +37,14 @@ const JOB_NAME = "post/notification.requested";
  * the org-scoped DAL — the payload only carries trusted ids (§6).
  *
  * Recipients by kind: submitted → the org's reviewers; approved /
- * changes_requested → the post author; mention → the mentioned members. The
- * actor is always excluded from their own event. Each send is its own
- * best-effort `step.run` (memoized, so a retry never re-sends a delivered
- * email), and a single bad address is logged, not fatal — one recipient can't
- * block the rest.
+ * changes_requested → the post author; mention → the mentioned members;
+ * published / publish_failed (F3, from the webhook processor) → the post
+ * author + internal approver + org owners/admins, deduped, each filtered by
+ * their OWN notification_preferences toggle (founder call — configurable,
+ * defaults ON). The actor is always excluded from their own event. Each send
+ * is its own best-effort `step.run` (memoized, so a retry never re-sends a
+ * delivered email), and a single bad address is logged, not fatal — one
+ * recipient can't block the rest.
  */
 export const postNotificationJob = inngest.createFunction(
   {
@@ -94,6 +102,30 @@ export const postNotificationJob = inngest.createFunction(
             data.mentionedMemberIds ?? [],
           );
           break;
+        case "published":
+        case "publish_failed": {
+          // F3 (founder call): post author + internal approver + org owners/
+          // admins, deduped by member, then each filtered by their OWN
+          // notification_preferences toggle (absent row = defaults, all ON).
+          const [author, approver, admins] = await Promise.all([
+            getPostAuthor(ctx, data.postId),
+            getPostApprover(ctx, data.postId),
+            listOrgAdminsAndOwners(ctx),
+          ]);
+          const deduped = new Map<string, NotifyRecipient>();
+          for (const recipient of [author, approver, ...admins]) {
+            if (recipient) deduped.set(recipient.memberId, recipient);
+          }
+          const prefs = await getNotificationPrefsForMembers(ctx, [
+            ...deduped.keys(),
+          ]);
+          recipients = [...deduped.values()].filter((r) =>
+            data.kind === "published"
+              ? (prefs.get(r.memberId)?.notifyPostPublished ?? true)
+              : (prefs.get(r.memberId)?.notifyPostFailed ?? true),
+          );
+          break;
+        }
       }
       recipients = recipients.filter((r) => r.memberId !== data.actorMemberId);
 
@@ -114,6 +146,8 @@ export const postNotificationJob = inngest.createFunction(
     // App links reuse BETTER_AUTH_URL (the app base — no separate APP_URL env).
     const approvalsUrl = `${env.BETTER_AUTH_URL}/approvals`;
     const composerUrl = `${env.BETTER_AUTH_URL}/brands/${data.brandId}/composer?post=${data.postId}`;
+    // Publish outcomes land on the brand's Posts list (Published/Failed tabs).
+    const postsUrl = `${env.BETTER_AUTH_URL}/brands/${data.brandId}/posts`;
 
     let sent = 0;
     for (const recipient of prepared.recipients) {
@@ -155,6 +189,24 @@ export const postNotificationJob = inngest.createFunction(
                 mentionedByName: prepared.actorName,
                 commentExcerpt: prepared.commentExcerpt,
                 url: composerUrl,
+              });
+              break;
+            case "published":
+              await sendPostPublishedEmail({
+                to: recipient.email,
+                brandName: prepared.brandName,
+                captionExcerpt: prepared.captionExcerpt,
+                platforms: data.platforms ?? [],
+                url: postsUrl,
+              });
+              break;
+            case "publish_failed":
+              await sendPostFailedEmail({
+                to: recipient.email,
+                brandName: prepared.brandName,
+                captionExcerpt: prepared.captionExcerpt,
+                platforms: data.platforms ?? [],
+                url: postsUrl,
               });
               break;
           }
