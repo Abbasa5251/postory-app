@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isValidTimeZone, wallTimeToUtc } from "@/lib/timezones";
+import { isValidTimeZone, utcToWallTime, wallTimeToUtc } from "@/lib/timezones";
 
 /**
  * F1: the schedule dialog collects a wall-clock date + time the user reads in
@@ -56,6 +56,69 @@ describe("wallTimeToUtc", () => {
     expect(() => wallTimeToUtc("2026-07-24", "09:00", "Mars/Phobos")).toThrow(
       RangeError,
     );
+  });
+});
+
+/**
+ * F2: the calendar renders/buckets posts by the wall-clock time they read as in
+ * the brand's timezone, and pre-fills a drag's `{date, time}` — `utcToWallTime`
+ * is the inverse of `wallTimeToUtc`.
+ */
+describe("utcToWallTime", () => {
+  it("reads a UTC instant as itself in UTC", () => {
+    expect(utcToWallTime(new Date("2026-07-24T09:00:00Z"), "UTC")).toEqual({
+      date: "2026-07-24",
+      time: "09:00",
+    });
+  });
+
+  it("crosses the date line for a zone behind UTC", () => {
+    // 03:00 UTC is still the previous evening in Los Angeles (PDT = UTC-7).
+    expect(
+      utcToWallTime(new Date("2026-07-24T03:00:00Z"), "America/Los_Angeles"),
+    ).toEqual({ date: "2026-07-23", time: "20:00" });
+  });
+
+  it("crosses the date line for a zone ahead of UTC", () => {
+    // 21:00 UTC is already the next morning in Tokyo (UTC+9).
+    expect(
+      utcToWallTime(new Date("2026-07-24T21:00:00Z"), "Asia/Tokyo"),
+    ).toEqual({ date: "2026-07-25", time: "06:00" });
+  });
+
+  it("normalizes midnight (Intl hour-24 quirk) and zero-pads", () => {
+    expect(
+      utcToWallTime(new Date("2026-07-24T04:00:00Z"), "America/New_York"),
+    ).toEqual({ date: "2026-07-24", time: "00:00" });
+    expect(utcToWallTime(new Date("2026-07-04T05:05:00Z"), "UTC")).toEqual({
+      date: "2026-07-04",
+      time: "05:05",
+    });
+  });
+
+  it("round-trips wallTimeToUtc across DST boundaries", () => {
+    // Any wall time that exists in the zone must survive the round trip —
+    // incl. just after spring-forward and during the fall-back repeated hour.
+    const cases: Array<[string, string, string]> = [
+      ["2026-07-24", "09:00", "America/New_York"],
+      ["2026-01-15", "09:00", "America/New_York"],
+      ["2026-03-08", "03:30", "America/New_York"], // just past the DST gap
+      ["2026-11-01", "01:30", "America/New_York"], // fall-back repeated hour
+      ["2026-07-24", "23:45", "Asia/Kolkata"],
+      ["2026-02-28", "00:00", "UTC"],
+    ];
+    for (const [date, time, tz] of cases) {
+      expect(utcToWallTime(wallTimeToUtc(date, time, tz), tz)).toEqual({
+        date,
+        time,
+      });
+    }
+  });
+
+  it("rejects an invalid timezone", () => {
+    expect(() =>
+      utcToWallTime(new Date("2026-07-24T09:00:00Z"), "Mars/Phobos"),
+    ).toThrow(RangeError);
   });
 });
 

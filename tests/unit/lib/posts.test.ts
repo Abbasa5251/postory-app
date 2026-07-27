@@ -3,7 +3,9 @@ import { PLATFORM_CONFIG } from "@/lib/platforms/config";
 import {
   emptyPostContent,
   postContentSchema,
+  reschedulePostSchema,
   saveDraftSchema,
+  schedulePostSchema,
 } from "@/lib/validation/posts";
 
 /**
@@ -131,6 +133,31 @@ describe("saveDraftSchema", () => {
       content: { targets: ["tiktok"], variants: { tiktok: { caption: "" } } },
     });
     expect(result.success).toBe(false);
+  });
+});
+
+describe("schedulePostSchema / reschedulePostSchema (F1/F2 wall-clock contract)", () => {
+  const valid = {
+    postId: "b3b8c8a2-1c4d-4b9e-9f2a-7d8e9f0a1b2c",
+    date: "2026-07-24",
+    time: "09:30",
+  };
+
+  it("accepts the wall-clock shape and rejects malformed fields", () => {
+    for (const schema of [schedulePostSchema, reschedulePostSchema]) {
+      expect(schema.safeParse(valid).success).toBe(true);
+      expect(schema.safeParse({ ...valid, postId: "not-a-uuid" }).success).toBe(
+        false,
+      );
+      expect(schema.safeParse({ ...valid, date: "2026/07/24" }).success).toBe(
+        false,
+      );
+      expect(schema.safeParse({ ...valid, time: "9:30" }).success).toBe(false);
+    }
+  });
+
+  it("reschedule is the same schema as schedule (§4 — one schema per shape)", () => {
+    expect(reschedulePostSchema).toBe(schedulePostSchema);
   });
 });
 

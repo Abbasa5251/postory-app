@@ -47,6 +47,20 @@ export function isValidTimeZone(tz: unknown): tz is string {
  * invert a wall-clock time back to the UTC instant it names in a zone.
  */
 function zoneOffsetMs(instant: Date, tz: string): number {
+  const w = wallClockParts(instant, tz);
+  const wallAsUtc = Date.UTC(w.year, w.month - 1, w.day, w.hour, w.minute, w.second);
+  return wallAsUtc - instant.getTime();
+}
+
+/**
+ * The wall-clock components an instant reads as in `tz`, as numbers. Intl can
+ * render midnight as hour "24"; normalized to 0 here so both consumers
+ * (zoneOffsetMs, utcToWallTime) agree.
+ */
+function wallClockParts(
+  instant: Date,
+  tz: string,
+): { year: number; month: number; day: number; hour: number; minute: number; second: number } {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: tz,
     hour12: false,
@@ -60,16 +74,35 @@ function zoneOffsetMs(instant: Date, tz: string): number {
   const map: Record<string, number> = {};
   for (const p of parts)
     if (p.type !== "literal") map[p.type] = Number(p.value);
-  // Intl can render midnight as hour "24"; normalize to 0.
-  const wallAsUtc = Date.UTC(
-    map.year,
-    map.month - 1,
-    map.day,
-    map.hour % 24,
-    map.minute,
-    map.second,
-  );
-  return wallAsUtc - instant.getTime();
+  return {
+    year: map.year,
+    month: map.month,
+    day: map.day,
+    hour: map.hour % 24,
+    minute: map.minute,
+    second: map.second,
+  };
+}
+
+/**
+ * Inverse of `wallTimeToUtc`: the wall-clock date + time `instant` reads as in
+ * an IANA zone, in the exact string shapes the schedule/reschedule actions
+ * accept (`YYYY-MM-DD` / `HH:MM`). F2: the calendar buckets each post into a
+ * day (and pre-fills a drag's `{date, time}`) with this — the server never
+ * trusts a client timezone; it re-derives UTC from these strings against the
+ * brand's stored tz (§7). Throws on an invalid timezone.
+ */
+export function utcToWallTime(
+  instant: Date,
+  tz: string,
+): { date: string; time: string } {
+  if (!isValidTimeZone(tz)) throw new RangeError(`Invalid timezone: "${tz}".`);
+  const w = wallClockParts(instant, tz);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return {
+    date: `${w.year}-${pad(w.month)}-${pad(w.day)}`,
+    time: `${pad(w.hour)}:${pad(w.minute)}`,
+  };
 }
 
 /**
