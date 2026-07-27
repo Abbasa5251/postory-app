@@ -7,8 +7,10 @@ export {
   getAccountsHealth,
   disconnectAccount,
   createPost,
+  updatePost,
   deletePost,
   type CreatePostInput,
+  type UpdatePostInput,
   type ZernioMediaItem,
   type ZernioPlatformEntry,
 } from "./client";

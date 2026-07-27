@@ -6,6 +6,7 @@ import {
   disconnectAccount,
   getConnectUrl,
   listAccounts,
+  updatePost,
 } from "@/server/services/zernio/client";
 import { ZernioError } from "@/server/services/zernio/errors";
 
@@ -199,6 +200,69 @@ describe("createPost (F1)", () => {
     fetchMock.mockResolvedValue(jsonResponse({ error: "boom" }, 500));
     await expect(createPost(input, "post_1")).rejects.toMatchObject({
       status: 500,
+    });
+  });
+});
+
+describe("updatePost (F2 reschedule)", () => {
+  const input = {
+    scheduledFor: "2026-08-03T14:00:00.000Z",
+    timezone: "America/Los_Angeles",
+  };
+
+  it("PUTs /posts/{id} with exactly the partial schedule body; returns post.status", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ message: "ok", post: { _id: "zp_1", status: "scheduled" } }),
+    );
+    const result = await updatePost("zp_1", input);
+    expect(result).toEqual({ status: "scheduled" });
+
+    const { url, init } = lastCall();
+    expect(url).toBe("https://zernio.com/api/v1/posts/zp_1");
+    expect(init.method).toBe("PUT");
+    // Partial update: ONLY the schedule fields — content/platforms untouched.
+    expect(JSON.parse(init.body as string)).toEqual(input);
+    const headers = init.headers as Record<string, string>;
+    expect(headers["x-request-id"]).toBeUndefined();
+    expect(headers["Idempotency-Key"]).toBeUndefined();
+  });
+
+  it("path-encodes the Zernio post id", async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ post: { _id: "a/b" } }));
+    await updatePost("a/b", input);
+    const { url } = lastCall();
+    expect(url).toBe("https://zernio.com/api/v1/posts/a%2Fb");
+  });
+
+  it("tolerates a response without post (lenient schema)", async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ message: "Post updated" }));
+    expect(await updatePost("zp_1", input)).toEqual({ status: undefined });
+  });
+
+  it("maps a non-JSON body to BAD_RESPONSE", async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new Error("not json");
+      },
+    } as unknown as Response);
+    await expect(updatePost("zp_1", input)).rejects.toMatchObject({
+      code: "BAD_RESPONSE",
+    });
+  });
+
+  it("does NOT swallow 404/400 — a missing/uneditable Zernio post is drift the job must see", async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ error: "gone" }, 404));
+    await expect(updatePost("zp_1", input)).rejects.toMatchObject({
+      code: "HTTP_ERROR",
+      status: 404,
+    });
+
+    fetchMock.mockResolvedValue(jsonResponse({ error: "not editable" }, 400));
+    await expect(updatePost("zp_1", input)).rejects.toMatchObject({
+      code: "HTTP_ERROR",
+      status: 400,
     });
   });
 });
